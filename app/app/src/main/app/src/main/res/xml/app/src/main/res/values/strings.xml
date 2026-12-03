@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Botones extra</string>
+    <string name="desc">Botón flotante que replica un toque en otra zona de la pantalla.</string>
+</resources>
