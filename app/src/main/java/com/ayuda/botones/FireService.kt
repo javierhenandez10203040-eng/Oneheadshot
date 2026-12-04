@@ -54,15 +54,22 @@ class FireService : AccessibilityService() {
     private var gen = 0
 
     // Estado del arrastre en modo edición
-    private var dragMode = 0
     private var sRawX = 0f
     private var sRawY = 0f
     private var sX = 0
     private var sY = 0
-    private var sCx = 0f
-    private var sCy = 0f
-    private var sSize = 0
-    private var sDist = 1f
+
+    // Botones de menos y más (2 por círculo: posición i*2 = menos, i*2+1 = más)
+    private val ctrls = ArrayList<Btn>()
+    private val ctrlLps = ArrayList<WindowManager.LayoutParams>()
+    private var repeatIdx = 0
+    private var repeatDelta = 0
+    private val repeater = object : Runnable {
+        override fun run() {
+            resizePad(repeatIdx, repeatDelta)
+            handler.postDelayed(this, 110)
+        }
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -94,11 +101,32 @@ class FireService : AccessibilityService() {
                 val kr = r * 0.35f
                 cv.drawCircle(cx + kx * (r - kr), cy + ky * (r - kr), kr, knobP)
             }
-            if (edit) cv.drawCircle(cx, cy, r * 0.65f, ringP)
             if (label.isNotEmpty()) {
                 txtP.textSize = r * 0.35f
                 cv.drawText(label, cx, cy + txtP.textSize / 3f, txtP)
             }
+        }
+    }
+
+    // Botón redondo con signo menos o más (se dibuja con líneas, no con texto)
+    private class Btn(c: Context, private val plus: Boolean) : View(c) {
+        private val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(230, 30, 30, 30) }
+        private val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun onDraw(cv: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = minOf(width, height) / 2f - 2f
+            cv.drawCircle(cx, cy, r, bgP)
+            cv.drawCircle(cx, cy, r, lineP)
+            val a = r * 0.45f
+            cv.drawLine(cx - a, cy, cx + a, cy, lineP)
+            if (plus) cv.drawLine(cx, cy - a, cx, cy + a, lineP)
         }
     }
 
@@ -125,6 +153,7 @@ class FireService : AccessibilityService() {
     }
 
     private fun clearViews() {
+        removeCtrls()
         pads.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
         pads.clear()
         lps.clear()
@@ -230,7 +259,7 @@ class FireService : AccessibilityService() {
         }
     }
 
-    // Modo edición: arrastra desde el centro para mover, desde el borde para cambiar el tamaño
+    // Activa o desactiva el modo edición (en edición aparecen los botones - y +)
     private fun setEdit(on: Boolean) {
         if (pads.size < 3) return
         resetTouch()
@@ -254,39 +283,106 @@ class FireService : AccessibilityService() {
             pad.invalidate()
             try { wm.updateViewLayout(pad, lp) } catch (_: Exception) {}
         }
+        if (on) addCtrls() else removeCtrls()
     }
 
+    private fun addCtrls() {
+        removeCtrls()
+        val b = dp(40)
+        for (i in 0..2) {
+            for (k in 0..1) {
+                val v = Btn(this, k == 1)
+                val delta = if (k == 1) 1 else -1
+                v.setOnTouchListener { _, e -> onCtrlTouch(i, delta, e); true }
+                val lp = WindowManager.LayoutParams(b, b,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT)
+                lp.gravity = Gravity.TOP or Gravity.START
+                wm.addView(v, lp)
+                ctrls.add(v)
+                ctrlLps.add(lp)
+            }
+        }
+        for (i in 0..2) placeCtrls(i)
+    }
+
+    private fun removeCtrls() {
+        handler.removeCallbacks(repeater)
+        ctrls.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
+        ctrls.clear()
+        ctrlLps.clear()
+    }
+
+    // Pone los dos botones (menos y más) debajo del círculo, o arriba si no hay espacio
+    private fun placeCtrls(i: Int) {
+        if (ctrls.size < 6 || i >= lps.size) return
+        val lp = lps[i]
+        val b = dp(40)
+        val gap = dp(8)
+        val total = b * 2 + gap
+        var x = lp.x + lp.width / 2 - total / 2
+        var y = lp.y + lp.height + dp(6)
+        if (y + b > scrH) y = lp.y - dp(6) - b
+        x = x.coerceIn(0, maxOf(0, scrW - total))
+        y = y.coerceIn(0, maxOf(0, scrH - b))
+        for (k in 0..1) {
+            val c = ctrlLps[i * 2 + k]
+            c.x = x + k * (b + gap)
+            c.y = y
+            try { wm.updateViewLayout(ctrls[i * 2 + k], c) } catch (_: Exception) {}
+        }
+    }
+
+    // Cambia el tamaño del círculo i en pasos de 10 dp, sin mover su centro
+    private fun resizePad(i: Int, delta: Int) {
+        if (i >= lps.size || i >= pads.size) return
+        val lp = lps[i]
+        val cx = lp.x + lp.width / 2f
+        val cy = lp.y + lp.height / 2f
+        val ns = (lp.width + delta * dp(10)).coerceIn(dp(30), minOf(scrW, scrH))
+        lp.width = ns
+        lp.height = ns
+        lp.x = (cx - ns / 2f).toInt()
+        lp.y = (cy - ns / 2f).toInt()
+        try { wm.updateViewLayout(pads[i], lp) } catch (_: Exception) {}
+        placeCtrls(i)
+    }
+
+    private fun onCtrlTouch(i: Int, delta: Int, e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                repeatIdx = i
+                repeatDelta = delta
+                resizePad(i, delta)
+                handler.removeCallbacks(repeater)
+                handler.postDelayed(repeater, 400)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                handler.removeCallbacks(repeater)
+                if (i < lps.size) savePad(i)
+            }
+        }
+    }
+
+    // Modo edición: arrastra un círculo para moverlo; el tamaño se cambia con sus botones - y +
     private fun editTouch(i: Int, e: MotionEvent) {
         val lp = lps[i]
         val pad = pads[i]
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                sSize = lp.width
-                sCx = lp.x + sSize / 2f
-                sCy = lp.y + sSize / 2f
-                sDist = Math.hypot((e.rawX - sCx).toDouble(), (e.rawY - sCy).toDouble()).toFloat()
-                dragMode = if (sDist > sSize / 2f * 0.65f) 2 else 1
-                if (sDist < 1f) sDist = 1f
                 sRawX = e.rawX
                 sRawY = e.rawY
                 sX = lp.x
                 sY = lp.y
             }
             MotionEvent.ACTION_MOVE -> {
-                if (dragMode == 1) {
-                    val half = lp.width / 2
-                    lp.x = (sX + (e.rawX - sRawX)).toInt().coerceIn(-half, scrW - half)
-                    lp.y = (sY + (e.rawY - sRawY)).toInt().coerceIn(-half, scrH - half)
-                } else if (dragMode == 2) {
-                    val d = Math.hypot((e.rawX - sCx).toDouble(), (e.rawY - sCy).toDouble()).toFloat()
-                    var ns = (sSize * d / sDist).toInt()
-                    ns = ns.coerceIn(dp(30), minOf(scrW, scrH))
-                    lp.width = ns
-                    lp.height = ns
-                    lp.x = (sCx - ns / 2f).toInt()
-                    lp.y = (sCy - ns / 2f).toInt()
-                }
+                val half = lp.width / 2
+                lp.x = (sX + (e.rawX - sRawX)).toInt().coerceIn(-half, scrW - half)
+                lp.y = (sY + (e.rawY - sRawY)).toInt().coerceIn(-half, scrH - half)
                 try { wm.updateViewLayout(pad, lp) } catch (_: Exception) {}
+                placeCtrls(i)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val moved = Math.hypot((e.rawX - sRawX).toDouble(), (e.rawY - sRawY).toDouble())

@@ -35,8 +35,8 @@ class MainActivity : Activity() {
             text = "Cómo se usa:\n\n" +
                 "1. Activa el servicio en Accesibilidad.\n" +
                 "2. Toca el círculo gris que dice EDIT para entrar al modo edición.\n" +
-                "3. Arrastra desde el CENTRO de un círculo para moverlo. " +
-                "Arrastra desde el BORDE para hacerlo más grande o más pequeño.\n" +
+                "3. Arrastra un círculo para moverlo. Debajo de cada círculo hay un botón − para " +
+                "hacerlo más pequeño y un botón + para hacerlo más grande (mantenlos presionados para cambiar más rápido).\n" +
                 "4. Pon el círculo rojo (DISPARO) sobre el botón de disparo del juego. " +
                 "No pongas el verde encima del rojo.\n" +
                 "5. Toca OK al terminar. Las posiciones se guardan solas, una para vertical y otra para horizontal.\n\n" +
