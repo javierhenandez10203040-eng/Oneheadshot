@@ -4,7 +4,11 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.*
+import android.os.Handler
+import android.os.Looper
+import android.util.DisplayMetrics
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 
@@ -22,6 +26,7 @@ class FireService : AccessibilityService() {
     // =========================================
 
     private lateinit var wm: WindowManager
+    private val handler = Handler(Looper.getMainLooper())
     private val views = mutableListOf<View>()
     private var sx = 0f
     private var sy = 0f
@@ -32,6 +37,8 @@ class FireService : AccessibilityService() {
     private var ending = false
     private var lx = 0f
     private var ly = 0f
+    // Contador: cada toque nuevo invalida los avisos de gestos anteriores
+    private var gen = 0
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -40,6 +47,14 @@ class FireService : AccessibilityService() {
         override fun onDraw(cv: Canvas) {
             cv.drawCircle(width / 2f, height / 2f, minOf(width, height) / 2f - 2f, p)
         }
+    }
+
+    // Tamaño real de la pantalla en este momento (cambia al girar el celular)
+    @Suppress("DEPRECATION")
+    private fun screen(): Pair<Int, Int> {
+        val m = DisplayMetrics()
+        wm.defaultDisplay.getRealMetrics(m)
+        return Pair(m.widthPixels, m.heightPixels)
     }
 
     private fun add(v: View, size: Int, x: Int, y: Int, touch: Boolean) {
@@ -55,10 +70,22 @@ class FireService : AccessibilityService() {
         views.add(v)
     }
 
-    override fun onServiceConnected() {
-        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val w = resources.displayMetrics.widthPixels
-        val h = resources.displayMetrics.heightPixels
+    private fun clearViews() {
+        views.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
+        views.clear()
+    }
+
+    private fun resetTouch() {
+        gen++
+        busy = false
+        stroke = null
+        pend = null
+        ending = false
+    }
+
+    private fun buildViews() {
+        clearViews()
+        val (w, h) = screen()
         val ss = dp(slaveSizeDp)
         val ms = dp(masterSizeDp)
         reach = dp(reachDp).toFloat()
@@ -85,7 +112,24 @@ class FireService : AccessibilityService() {
         add(master, ms, (w * masterXfrac - ms / 2).toInt(), (h * masterYfrac - ms / 2).toInt(), true)
     }
 
+    override fun onServiceConnected() {
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        resetTouch()
+        buildViews()
+    }
+
+    // Al girar la pantalla, se vuelven a calcular las posiciones de los círculos
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::wm.isInitialized) return
+        resetTouch()
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({ buildViews() }, 200)
+    }
+
     private fun down() {
+        gen++
+        busy = false
         lx = sx
         ly = sy
         ending = false
@@ -120,27 +164,36 @@ class FireService : AccessibilityService() {
         send(false)
     }
 
-    private fun send(final: Boolean) {
+    private fun send(isLast: Boolean) {
         val s = stroke ?: return
+        val my = gen
         busy = true
-        dispatchGesture(GestureDescription.Builder().addStroke(s).build(),
+        val ok = dispatchGesture(GestureDescription.Builder().addStroke(s).build(),
             object : GestureResultCallback() {
                 override fun onCompleted(g: GestureDescription?) {
+                    if (my != gen) return
                     busy = false
-                    if (final) stroke = null else next()
+                    if (isLast) stroke = null else next()
                 }
                 override fun onCancelled(g: GestureDescription?) {
+                    if (my != gen) return
                     busy = false
                     stroke = null
                     pend = null
                 }
             }, null)
+        if (!ok) {
+            busy = false
+            stroke = null
+            pend = null
+        }
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
     override fun onInterrupt() {}
     override fun onDestroy() {
-        views.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
+        handler.removeCallbacksAndMessages(null)
+        if (::wm.isInitialized) clearViews()
         super.onDestroy()
     }
 }
