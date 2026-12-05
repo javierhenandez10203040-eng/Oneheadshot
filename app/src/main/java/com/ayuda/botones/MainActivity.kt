@@ -40,7 +40,9 @@ class MainActivity : Activity() {
                 "4. Pon el círculo rojo (DISPARO) sobre el botón de disparo del juego. " +
                 "No pongas el verde encima del rojo.\n" +
                 "5. Toca OK al terminar. Las posiciones se guardan solas, una para vertical y otra para horizontal.\n\n" +
-                "Usa el círculo verde como un joystick: la bolita se mueve y el dedo virtual se mueve alrededor del rojo."
+                "Usa el círculo verde como un joystick: al presionarlo, el rojo se presiona solo, como si lo tocara un dedo. " +
+                "La bolita del rojo se mueve igual que la del verde y se ilumina mientras está presionado. " +
+                "El tamaño del rojo define qué tanto se mueve el dedo virtual dentro de él."
         })
         setContentView(l)
     }

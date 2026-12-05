@@ -19,7 +19,7 @@ class FireService : AccessibilityService() {
     }
 
     // ===== AJUSTES (las posiciones y tamaños se cambian con el botón EDIT en pantalla) =====
-    private val reachDp = 60     // qué tanto se mueve el dedo virtual alrededor del círculo rojo
+    // El dedo virtual se mueve dentro del círculo rojo igual que la bolita: su recorrido depende del tamaño del rojo
     private val dur = 40L
     // ========================================================================================
 
@@ -85,9 +85,11 @@ class FireService : AccessibilityService() {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
         }
+        private val baseA = Color.alpha(fc)
         var label = ""
         var showKnob = false
         var edit = false
+        var active = false
         var kx = 0f
         var ky = 0f
 
@@ -95,6 +97,7 @@ class FireService : AccessibilityService() {
             val cx = width / 2f
             val cy = height / 2f
             val r = minOf(width, height) / 2f - 3f
+            fillP.alpha = if (active) minOf(255, baseA + 100) else baseA
             cv.drawCircle(cx, cy, r, fillP)
             cv.drawCircle(cx, cy, r, ringP)
             if (showKnob && !edit) {
@@ -173,7 +176,6 @@ class FireService : AccessibilityService() {
         scrW = w
         scrH = h
         pre = if (w > h) "L" else "P"
-        reach = dp(reachDp).toFloat()
         val fills = intArrayOf(
             Color.argb(110, 255, 0, 0),
             Color.argb(90, 0, 200, 0),
@@ -184,7 +186,7 @@ class FireService : AccessibilityService() {
             val fy = prefs.getFloat(pre + i + "y", defFy[i])
             val size = dp(prefs.getInt(pre + i + "s", defSz[i]))
             val pad = Pad(this, fills[i])
-            pad.showKnob = (i == masterIdx)
+            pad.showKnob = (i == masterIdx || i == slaveIdx)
             pad.label = if (i == gearIdx) "EDIT" else ""
             pad.setOnTouchListener { _, e -> onPadTouch(i, e); true }
             addPad(pad, size, (w * fx - size / 2f).toInt(), (h * fy - size / 2f).toInt(), i != slaveIdx)
@@ -239,24 +241,33 @@ class FireService : AccessibilityService() {
         }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                pad.kx = dx
-                pad.ky = dy
-                pad.invalidate()
+                showPress(dx, dy, true)
                 down()
             }
             MotionEvent.ACTION_MOVE -> {
-                pad.kx = dx
-                pad.ky = dy
-                pad.invalidate()
+                showPress(dx, dy, true)
                 move(sx + dx * reach, sy + dy * reach)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                pad.kx = 0f
-                pad.ky = 0f
-                pad.invalidate()
+                showPress(0f, 0f, false)
                 up()
             }
         }
+    }
+
+    // El rojo copia al verde: su bolita se mueve igual y se ilumina mientras el dedo virtual lo presiona
+    private fun showPress(dx: Float, dy: Float, on: Boolean) {
+        if (pads.size < 3) return
+        val m = pads[masterIdx]
+        val s = pads[slaveIdx]
+        m.kx = dx
+        m.ky = dy
+        m.active = on
+        s.kx = dx
+        s.ky = dy
+        s.active = on
+        m.invalidate()
+        s.invalidate()
     }
 
     // Activa o desactiva el modo edición (en edición aparecen los botones - y +)
@@ -272,6 +283,7 @@ class FireService : AccessibilityService() {
             lp.flags = f
             val pad = pads[i]
             pad.edit = on
+            pad.active = false
             pad.kx = 0f
             pad.ky = 0f
             pad.label = when {
@@ -413,6 +425,8 @@ class FireService : AccessibilityService() {
         val s = lps[slaveIdx]
         sx = (s.x + s.width / 2f).coerceIn(0f, scrW - 1f)
         sy = (s.y + s.height / 2f).coerceIn(0f, scrH - 1f)
+        // La bolita del rojo llega a 65% de su radio: el dedo virtual se mueve justo hasta donde se ve la bolita
+        reach = s.width / 2f * 0.65f
         lx = sx
         ly = sy
         ending = false
