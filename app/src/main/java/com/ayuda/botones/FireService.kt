@@ -20,9 +20,8 @@ class FireService : AccessibilityService() {
 
     // ===== AJUSTES (las posiciones y tamaños se cambian con el botón EDIT en pantalla) =====
     // El dedo virtual se mueve dentro del círculo rojo igual que la bolita: su recorrido depende del tamaño del rojo
-    private val clicksPerSecond = 80   // clics por segundo mientras el verde está presionado
-    private val burstClicks = 6          // clics que se mandan juntos en cada ráfaga
-    private val tapMs = 6L               // duración de cada clic en milisegundos
+    private val dur = 40L              // duración de cada tramo del dedo virtual (se encadenan sin soltar)
+    private val upSensitivity = 1.8f   // más sensibilidad al subir: 1.0 = normal, mayor = llega arriba con menos recorrido
     // ========================================================================================
 
     // Elementos: 0 = rojo (disparo), 1 = verde (joystick), 2 = botón EDIT
@@ -56,7 +55,11 @@ class FireService : AccessibilityService() {
     // Centro del verde en pantalla al empezar a tocarlo
     private var gcx = 0f
     private var gcy = 0f
-    private val burstRunnable = Runnable { burst() }
+    private var stroke: StrokeDescription? = null
+    private var busy = false
+    private var ending = false
+    private var lx = 0f
+    private var ly = 0f
     // Contador: cada toque nuevo invalida los avisos de gestos anteriores
     private var gen = 0
 
@@ -171,9 +174,12 @@ class FireService : AccessibilityService() {
     }
 
     private fun resetTouch() {
+        releaseNow()
         gen++
         held = false
-        handler.removeCallbacks(burstRunnable)
+        busy = false
+        stroke = null
+        ending = false
         restorePad(slaveIdx)
         restorePad(masterIdx)
     }
@@ -249,6 +255,7 @@ class FireService : AccessibilityService() {
         // Se usan coordenadas de pantalla desde el centro original del verde, porque el verde se mueve mientras lo tocas
         var dx = (e.rawX - gcx) / r
         var dy = (e.rawY - gcy) / r
+        if (dy < 0f) dy *= upSensitivity
         val len = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
         if (len > 1f) {
             dx /= len
@@ -466,47 +473,91 @@ class FireService : AccessibilityService() {
 
     private fun down() {
         gen++
+        busy = false
         // Posición REAL del círculo rojo en la pantalla (incluye el recorte de la cámara y las barras del sistema),
-        // para que los clics caigan justo debajo del rojo y no corridos hacia un lado
+        // para que el dedo virtual caiga justo debajo del rojo y no corrido hacia un lado
         val s = pads[slaveIdx]
         val loc = IntArray(2)
         s.getLocationOnScreen(loc)
         sx = (loc[0] + s.width / 2f).coerceIn(0f, scrW - 1f)
         sy = (loc[1] + s.height / 2f).coerceIn(0f, scrH - 1f)
-        // La bolita del rojo llega a 65% de su radio: los clics se mueven justo hasta donde se ve la bolita
+        // El dedo virtual se mueve alrededor del centro del rojo, tanto como se desplaza el círculo
         reach = maxOf(s.width / 2f * 0.65f, dp(12).toFloat())
         tx = sx
         ty = sy
+        lx = sx
+        ly = sy
         held = true
-        handler.removeCallbacks(burstRunnable)
-        burst()
+        ending = false
+        // Se pone el dedo virtual y se deja presionado (input held)
+        stroke = StrokeDescription(Path().apply { moveTo(lx, ly) }, 0, dur, true)
+        send(false)
     }
 
-    // Solo guarda hacia dónde apunta la bolita; la siguiente ráfaga de clics cae en esa posición
+    // Solo guarda hacia dónde apunta el joystick; el siguiente tramo del dedo virtual avanza hasta ahí
     private fun move(x: Float, y: Float) {
         tx = x.coerceIn(0f, scrW - 1f)
         ty = y.coerceIn(0f, scrH - 1f)
+        if (!busy && held) next()
     }
 
     private fun up() {
         held = false
-        handler.removeCallbacks(burstRunnable)
+        ending = true
+        if (!busy) next()
     }
 
-    // Una ráfaga: varios clics seguidos con unos pocos milisegundos entre uno y otro.
-    // La siguiente ráfaga se programa con reloj justo cuando termina el último clic de esta (sin esperar
-    // el aviso del sistema), para que no haya pausa entre ráfagas mientras el verde siga presionado.
-    private fun burst() {
-        if (!held) return
-        val b = GestureDescription.Builder()
-        val n = maxOf(1, minOf(burstClicks, GestureDescription.getMaxStrokeCount()))
-        for (i in 0 until n) {
-            val path = Path()
-            path.moveTo(tx, ty)
-            b.addStroke(StrokeDescription(path, i * 1000L / clicksPerSecond, tapMs, false))
+    // Mientras el verde siga presionado, los tramos se encadenan sin soltar: si el joystick se movió, el dedo
+    // avanza hasta ahí, y si no, se queda en el mismo punto. Es como un dedo que se queda apretando la pantalla.
+    private fun next() {
+        val s = stroke ?: return
+        if (ending) {
+            stroke = s.continueStroke(Path().apply { moveTo(lx, ly) }, 0, dur, false)
+            send(true)
+            return
         }
-        dispatchGesture(b.build(), null, null)
-        handler.postDelayed(burstRunnable, (n - 1) * 1000L / clicksPerSecond + tapMs + 2L)
+        val p = Path()
+        p.moveTo(lx, ly)
+        if (tx != lx || ty != ly) {
+            p.lineTo(tx, ty)
+            lx = tx
+            ly = ty
+        }
+        stroke = s.continueStroke(p, 0, dur, true)
+        send(false)
+    }
+
+    private fun send(isLast: Boolean) {
+        val s = stroke ?: return
+        val my = gen
+        busy = true
+        val ok = dispatchGesture(GestureDescription.Builder().addStroke(s).build(),
+            object : GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription?) {
+                    if (my != gen) return
+                    busy = false
+                    if (isLast) stroke = null else next()
+                }
+                override fun onCancelled(g: GestureDescription?) {
+                    if (my != gen) return
+                    busy = false
+                    stroke = null
+                }
+            }, null)
+        if (!ok) {
+            busy = false
+            stroke = null
+        }
+    }
+
+    // Suelta el dedo virtual de inmediato (al girar la pantalla o al entrar a editar)
+    private fun releaseNow() {
+        val s = stroke ?: return
+        try {
+            val end = s.continueStroke(Path().apply { moveTo(lx, ly) }, 0, dur, false)
+            dispatchGesture(GestureDescription.Builder().addStroke(end).build(), null, null)
+        } catch (_: Exception) {}
+        stroke = null
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}

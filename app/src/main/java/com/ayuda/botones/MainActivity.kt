@@ -41,8 +41,8 @@ class MainActivity : Activity() {
                 "No pongas el verde encima del rojo.\n" +
                 "5. Toca OK al terminar. Las posiciones se guardan solas, una para vertical y otra para horizontal.\n\n" +
                 "Usa el círculo verde como un joystick: se desplaza hacia donde arrastres el dedo y vuelve a su lugar al soltar. " +
-                "Mientras lo mantengas presionado, el rojo recibe clics seguidos (unos 80 por segundo). " +
-                "El círculo rojo se ilumina y se desplaza igual que el verde (si el verde sube, el rojo sube), y los clics caen donde queda el rojo. " +
+                "Mientras lo mantengas presionado, el rojo queda presionado, como si un dedo lo mantuviera apretado. Al subir, los dos círculos son más sensibles. " +
+                "El círculo rojo se ilumina y se desplaza igual que el verde (si el verde sube, el rojo sube), y el dedo virtual se queda donde queda el rojo. " +
                 "El tamaño del rojo define qué tanto se mueve."
         })
         setContentView(l)
