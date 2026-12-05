@@ -422,9 +422,13 @@ class FireService : AccessibilityService() {
     private fun down() {
         gen++
         busy = false
-        val s = lps[slaveIdx]
-        sx = (s.x + s.width / 2f).coerceIn(0f, scrW - 1f)
-        sy = (s.y + s.height / 2f).coerceIn(0f, scrH - 1f)
+        // Posición REAL del círculo rojo en la pantalla (incluye el recorte de la cámara y las barras del sistema),
+        // para que el dedo virtual caiga justo debajo del rojo y no corrido hacia un lado
+        val s = pads[slaveIdx]
+        val loc = IntArray(2)
+        s.getLocationOnScreen(loc)
+        sx = (loc[0] + s.width / 2f).coerceIn(0f, scrW - 1f)
+        sy = (loc[1] + s.height / 2f).coerceIn(0f, scrH - 1f)
         // La bolita del rojo llega a 65% de su radio: el dedo virtual se mueve justo hasta donde se ve la bolita
         reach = s.width / 2f * 0.65f
         lx = sx
@@ -452,11 +456,17 @@ class FireService : AccessibilityService() {
             send(true)
             return
         }
-        val t = pend ?: return
+        // Mientras el verde siga presionado, se encadenan gestos sin parar: si hay movimiento nuevo se avanza
+        // hasta ahí, y si no, se repite el mismo punto. Así el dedo virtual se mantiene presionado (input held)
+        val t = pend
         pend = null
-        val p = Path().apply { moveTo(lx, ly); lineTo(t.x, t.y) }
-        lx = t.x
-        ly = t.y
+        val p = Path()
+        p.moveTo(lx, ly)
+        if (t != null) {
+            p.lineTo(t.x, t.y)
+            lx = t.x
+            ly = t.y
+        }
         stroke = s.continueStroke(p, 0, dur, true)
         send(false)
     }
