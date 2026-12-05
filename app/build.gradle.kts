@@ -2,6 +2,10 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// Número de la compilación en GitHub Actions (así la app muestra qué versión es)
+val buildNum: String = System.getenv("GITHUB_RUN_NUMBER") ?: "local"
+
 android {
     namespace = "com.ayuda.botones"
     compileSdk = 34
@@ -9,8 +13,18 @@ android {
         applicationId = "com.ayuda.botones"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = buildNum.toIntOrNull() ?: 1
+        versionName = "BotonesExtra-$buildNum"
+    }
+    // Llave fija: así cada versión nueva se instala encima de la anterior sin desinstalar
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storeType = "pkcs12"
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

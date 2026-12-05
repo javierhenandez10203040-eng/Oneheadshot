@@ -6,8 +6,10 @@ import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.*
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
@@ -17,28 +19,28 @@ class FireService : AccessibilityService() {
     companion object {
         var instance: FireService? = null
 
+        // 0 = sin datos, 1 = compatible, 2 = el sistema corta el dedo real cuando la app manda un toque virtual
+        var verdict = 0
+
         // Registro corto para saber qué pasa en cada toque (se ve desde la app)
         val logLines = ArrayList<String>()
         fun note(s: String) {
-            val t = android.os.SystemClock.uptimeMillis() % 100000
-            logLines.add("" + t + " " + s)
+            logLines.add("" + (SystemClock.uptimeMillis() % 100000) + " " + s)
             if (logLines.size > 80) logLines.removeAt(0)
         }
     }
 
     // ===== AJUSTES (las posiciones y tamaños se cambian con el botón EDIT en pantalla) =====
-    // El dedo virtual se mueve dentro del círculo rojo igual que la bolita: su recorrido depende del tamaño del rojo
-    private val clicksPerSecond = 100   // 130 toques en 1.3 segundos = 100 por segundo (uno cada 10 milisegundos)
-    private val burstClicks = 10          // toques que se mandan juntos en cada ráfaga
-    private val tapMs = 5L                // duración de cada toque en milisegundos
-    private val dur = 40L                 // modo mantener presionado: duración de cada tramo del dedo virtual
-    private val deadZone = 0.12f         // temblor del dedo que se ignora (0.12 = 12% del radio del verde)
-    private val upSensitivity = 2.6f      // más sensibilidad en la zona de arriba: 1.0 = normal, mayor = llega al borde con menos recorrido
-    private val upZoneDeg = 75f           // la zona de arriba abarca hasta 75° a cada lado de la vertical (donde arriba = 0°)
-    private val upFadeDeg = 30f           // de 75° a 105° la sensibilidad baja poco a poco hasta la normal, sin saltos
+    private val clicksPerSecond = 100   // modo toques: 130 toques en 1.3 segundos = 100 por segundo
+    private val burstClicks = 10        // modo toques: toques que se mandan juntos en cada ráfaga
+    private val tapMs = 5L              // modo toques: duración de cada toque en milisegundos
+    private val dur = 40L               // modo mantener: duración de cada tramo del dedo virtual
+    private val upSensitivity = 3.0f    // sensibilidad de la bolita blanca (mayor = llega al máximo con menos recorrido)
+    private val wedgeDeg = 75f          // la bolita solo se mueve hacia arriba y hasta 75° a cada lado de la vertical
+    private val deadZone = 0.12f        // temblor del dedo que se ignora (12% del radio del verde)
     // ========================================================================================
 
-    // Elementos: 0 = rojo (disparo), 1 = verde (joystick), 2 = botón EDIT
+    // Elementos: 0 = rojo (disparo), 1 = verde (joystick con bolita), 2 = botón EDIT
     private val defFx = floatArrayOf(0.85f, 0.40f, 0.06f)
     private val defFy = floatArrayOf(0.65f, 0.55f, 0.14f)
     private val defSz = intArrayOf(70, 200, 46)
@@ -56,33 +58,45 @@ class FireService : AccessibilityService() {
     private var pre = "P"
     private var editing = false
 
+    // Dedo virtual
     private var sx = 0f
     private var sy = 0f
     private var reach = 0f
-    private var held = false
     private var tx = 0f
     private var ty = 0f
-    // Posición original de cada círculo mientras se desplaza (0 = rojo, 1 = verde, 2 = EDIT)
-    private val baseXs = IntArray(3)
-    private val baseYs = IntArray(3)
-    private val shifted = BooleanArray(3)
-    // Centro del verde en pantalla al empezar a tocarlo
-    private var gcx = 0f
-    private var gcy = 0f
-    private val burstRunnable = Runnable { burst() }
+    private var held = false
     private var holdMode = false
+    private var gen = 0
     private var burstId = 0
     private var cancels = 0
+    private var cuts = 0
     private var sentCount = 0
+    private var lastDispatchAt = 0L
+    private var pressAt = 0L
+    private val burstRunnable = Runnable { burst() }
     private var stroke: StrokeDescription? = null
     private var busy = false
     private var ending = false
     private var lx = 0f
     private var ly = 0f
-    // Contador: cada toque nuevo invalida los avisos de gestos anteriores
-    private var gen = 0
 
-    // Estado del arrastre en modo edición
+    // Punto de la pantalla donde se puso el dedo sobre el verde (es el centro del joystick)
+    private var gcx = 0f
+    private var gcy = 0f
+
+    // El círculo rojo se desplaza siguiendo a la bolita; sus actualizaciones se espacian para no cargar el sistema
+    private var baseX = 0
+    private var baseY = 0
+    private var shifted = false
+    private var redDirty = false
+    private var lastRedAt = 0L
+    private val redRunnable = Runnable { applyRed() }
+
+    // Diferencia entre la posición de la ventana y la de la pantalla real (muesca, barras); se mide con el rojo quieto
+    private var offX = 0
+    private var offY = 0
+
+    // Arrastre en modo edición
     private var sRawX = 0f
     private var sRawY = 0f
     private var sX = 0
@@ -103,24 +117,24 @@ class FireService : AccessibilityService() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private class Pad(c: Context, fc: Int) : View(c) {
+        private val baseA = Color.alpha(fc)
         private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fc }
         private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(170, 255, 255, 255)
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
-        private val knobP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(210, 255, 255, 255) }
+        private val ballP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
         private val txtP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
         }
-        private val baseA = Color.alpha(fc)
         var label = ""
-        var showKnob = false
+        var showBall = false
         var edit = false
         var active = false
-        var kx = 0f
-        var ky = 0f
+        var ox = 0f
+        var oy = 0f
 
         override fun onDraw(cv: Canvas) {
             val cx = width / 2f
@@ -129,9 +143,9 @@ class FireService : AccessibilityService() {
             fillP.alpha = if (active) minOf(255, baseA + 100) else baseA
             cv.drawCircle(cx, cy, r, fillP)
             cv.drawCircle(cx, cy, r, ringP)
-            if (showKnob && !edit) {
-                val kr = r * 0.35f
-                cv.drawCircle(cx + kx * (r - kr), cy + ky * (r - kr), kr, knobP)
+            if (showBall && !edit) {
+                // La bolita blanca descansa en la parte de arriba y se mueve hacia arriba y hacia los lados de arriba
+                cv.drawCircle(cx + ox * r * 0.3f, cy - r * 0.5f + oy * r * 0.3f, r * 0.2f, ballP)
             }
             if (label.isNotEmpty()) {
                 txtP.textSize = r * 0.35f
@@ -170,13 +184,24 @@ class FireService : AccessibilityService() {
         return Pair(m.widthPixels, m.heightPixels)
     }
 
-    private fun addPad(v: Pad, size: Int, x: Int, y: Int, touch: Boolean) {
+    private fun newParams(w: Int, h: Int, touch: Boolean): WindowManager.LayoutParams {
         var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         if (!touch) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        val lp = WindowManager.LayoutParams(size, size,
+        val lp = WindowManager.LayoutParams(w, h,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, f, PixelFormat.TRANSLUCENT)
         lp.gravity = Gravity.TOP or Gravity.START
+        // Que las coordenadas de la ventana coincidan con las de la pantalla aunque haya muesca o cámara
+        if (Build.VERSION.SDK_INT >= 30) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        return lp
+    }
+
+    private fun addPad(v: Pad, size: Int, x: Int, y: Int, touch: Boolean) {
+        val lp = newParams(size, size, touch)
         lp.x = x
         lp.y = y
         wm.addView(v, lp)
@@ -185,7 +210,7 @@ class FireService : AccessibilityService() {
     }
 
     private fun clearViews() {
-        shifted.fill(false)
+        shifted = false
         removeCtrls()
         pads.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
         pads.clear()
@@ -200,12 +225,13 @@ class FireService : AccessibilityService() {
         stroke = null
         ending = false
         handler.removeCallbacks(burstRunnable)
-        restorePad(slaveIdx)
-        restorePad(masterIdx)
+        restoreRed()
     }
 
     private fun buildViews() {
         clearViews()
+        offX = 0
+        offY = 0
         val (w, h) = screen()
         scrW = w
         scrH = h
@@ -220,7 +246,7 @@ class FireService : AccessibilityService() {
             val fy = prefs.getFloat(pre + i + "y", defFy[i])
             val size = dp(prefs.getInt(pre + i + "s", defSz[i]))
             val pad = Pad(this, fills[i])
-            pad.showKnob = false
+            pad.showBall = (i == masterIdx)
             pad.label = if (i == gearIdx) "EDIT" else ""
             pad.setOnTouchListener { _, e -> onPadTouch(i, e); true }
             addPad(pad, size, (w * fx - size / 2f).toInt(), (h * fy - size / 2f).toInt(), i != slaveIdx)
@@ -231,6 +257,8 @@ class FireService : AccessibilityService() {
     override fun onServiceConnected() {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         instance = this
+        note("servicio listo: " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE +
+            " (API " + Build.VERSION.SDK_INT + "), trazos maximos " + GestureDescription.getMaxStrokeCount())
         resetTouch()
         buildViews()
     }
@@ -254,6 +282,7 @@ class FireService : AccessibilityService() {
         }
     }
 
+    // ===== Toques sobre los círculos =====
     private fun onPadTouch(i: Int, e: MotionEvent) {
         if (pads.size < 3) return
         if (editing) {
@@ -265,96 +294,113 @@ class FireService : AccessibilityService() {
             return
         }
         if (i != masterIdx) return
-        val pad = pads[masterIdx]
-        val r = pad.width / 2f
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
-            // El punto donde pones el dedo es el centro (neutral): así el rojo no se mueve hasta que arrastres
-            gcx = e.rawX
-            gcy = e.rawY
-        }
-        // Se usan coordenadas de pantalla desde ese punto, porque el verde se mueve mientras lo tocas
-        var dx = (e.rawX - gcx) / r
-        var dy = (e.rawY - gcy) / r
-        // Zona de arriba: hasta 75° a cada lado de la vertical. Ahí el joystick es más sensible,
-        // tanto al subir como al girar hacia los lados mientras apuntas hacia arriba
-        val ang = Math.toDegrees(Math.atan2(Math.abs(dx).toDouble(), (-dy).toDouble())).toFloat()
-        val g = when {
-            ang <= upZoneDeg -> upSensitivity
-            ang < upZoneDeg + upFadeDeg -> upSensitivity + (1f - upSensitivity) * (ang - upZoneDeg) / upFadeDeg
-            else -> 1f
-        }
-        dx *= g
-        dy *= g
-        val len = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
-        if (len > 1f) {
-            dx /= len
-            dy /= len
-        } else if (len < deadZone) {
-            // Zona muerta: un pequeño temblor del dedo no mueve al rojo fuera del botón de disparo
-            dx = 0f
-            dy = 0f
-        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // El punto donde pones el dedo es el centro del joystick
+                gcx = e.rawX
+                gcy = e.rawY
+                pressAt = SystemClock.uptimeMillis()
                 down()
-                showPress(dx, dy, true)
+                steer(e)
             }
-            MotionEvent.ACTION_MOVE -> {
-                showPress(dx, dy, true)
-                move(sx + dx * reach, sy + dy * reach)
-            }
+            MotionEvent.ACTION_MOVE -> steer(e)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                note(if (e.actionMasked == MotionEvent.ACTION_UP) "verde UP (soltaste)" else "verde CANCEL (el sistema cortó el toque)")
+                val cancel = e.actionMasked == MotionEvent.ACTION_CANCEL
+                val now = SystemClock.uptimeMillis()
+                if (cancel && held && now - lastDispatchAt < 100) {
+                    // El sistema cortó el dedo real justo después de mandar un toque virtual
+                    cuts++
+                    if (cuts >= 2) verdict = 2
+                    note("verde CANCEL: el sistema cortó tu dedo justo después de un toque virtual")
+                } else {
+                    if (!cancel && now - pressAt > 400 && verdict != 2) verdict = 1
+                    note(if (cancel) "verde CANCEL" else "verde UP (soltaste)")
+                }
                 showPress(0f, 0f, false)
                 up()
             }
         }
     }
 
-    // El verde se desplaza hacia donde va el dedo y el rojo lo obedece; al soltar, los dos vuelven a su lugar
-    private fun showPress(dx: Float, dy: Float, on: Boolean) {
+    // Convierte el movimiento del dedo en la salida de la bolita: solo hacia arriba y hacia los lados de arriba
+    private fun steer(e: MotionEvent) {
+        if (pads.size < 3) return
+        val r = pads[masterIdx].width / 2f
+        val nx = (e.rawX - gcx) / r
+        val ny = minOf((e.rawY - gcy) / r, 0f)   // lo que va hacia abajo se ignora
+        val raw = Math.hypot(nx.toDouble(), ny.toDouble()).toFloat()
+        var ox = 0f
+        var oy = 0f
+        if (raw >= deadZone) {
+            var phi = Math.atan2(Math.abs(nx).toDouble(), (-ny).toDouble())   // 0 = justo hacia arriba
+            val maxPhi = Math.toRadians(wedgeDeg.toDouble())
+            if (phi > maxPhi) phi = maxPhi
+            val mag = minOf(raw * upSensitivity, 1f)
+            val sgn = if (nx < 0f) -1f else 1f
+            ox = sgn * Math.sin(phi).toFloat() * mag
+            oy = -Math.cos(phi).toFloat() * mag
+        }
+        showPress(ox, oy, true)
+        move(sx + ox * reach, sy + oy * reach)
+    }
+
+    // La bolita del verde se mueve, y el rojo se ilumina y se desplaza igual que ella
+    private fun showPress(ox: Float, oy: Float, on: Boolean) {
         if (pads.size < 3) return
         val m = pads[masterIdx]
         val s = pads[slaveIdx]
+        m.ox = ox
+        m.oy = oy
         m.active = on
         s.active = on
         m.invalidate()
         s.invalidate()
-        if (on) {
-            shiftPad(slaveIdx, dx, dy, reach)
-            shiftPad(masterIdx, dx, dy, m.width / 2f * 0.65f)
-        } else {
-            restorePad(slaveIdx)
-            restorePad(masterIdx)
-        }
+        if (on) shiftRed(ox, oy) else restoreRed()
     }
 
-    private fun shiftPad(i: Int, dx: Float, dy: Float, travel: Float) {
+    private fun applyRed() {
+        redDirty = false
+        lastRedAt = SystemClock.uptimeMillis()
         if (lps.size < 3) return
-        val lp = lps[i]
-        if (!shifted[i]) {
-            baseXs[i] = lp.x
-            baseYs[i] = lp.y
+        try { wm.updateViewLayout(pads[slaveIdx], lps[slaveIdx]) } catch (_: Exception) {}
+    }
+
+    private fun shiftRed(ox: Float, oy: Float) {
+        if (lps.size < 3) return
+        val lp = lps[slaveIdx]
+        if (!shifted) {
+            baseX = lp.x
+            baseY = lp.y
         }
-        val nx = baseXs[i] + Math.round(dx * travel)
-        val ny = baseYs[i] + Math.round(dy * travel)
+        val nx = baseX + Math.round(ox * reach)
+        val ny = baseY + Math.round(oy * reach)
         if (nx == lp.x && ny == lp.y) return
         lp.x = nx
         lp.y = ny
-        shifted[i] = true
-        try { wm.updateViewLayout(pads[i], lp) } catch (_: Exception) {}
+        shifted = true
+        val wait = 16L - (SystemClock.uptimeMillis() - lastRedAt)
+        if (wait <= 0L) {
+            handler.removeCallbacks(redRunnable)
+            applyRed()
+        } else if (!redDirty) {
+            redDirty = true
+            handler.postDelayed(redRunnable, wait)
+        }
     }
 
-    private fun restorePad(i: Int) {
-        if (!shifted[i] || lps.size < 3) return
-        val lp = lps[i]
-        lp.x = baseXs[i]
-        lp.y = baseYs[i]
-        shifted[i] = false
-        try { wm.updateViewLayout(pads[i], lp) } catch (_: Exception) {}
+    private fun restoreRed() {
+        if (!shifted || lps.size < 3) return
+        handler.removeCallbacks(redRunnable)
+        redDirty = false
+        val lp = lps[slaveIdx]
+        lp.x = baseX
+        lp.y = baseY
+        shifted = false
+        lastRedAt = SystemClock.uptimeMillis()
+        try { wm.updateViewLayout(pads[slaveIdx], lp) } catch (_: Exception) {}
     }
 
-    // Activa o desactiva el modo edición (en edición aparecen los botones - y +)
+    // ===== Modo edición: arrastra un círculo para moverlo; el tamaño se cambia con sus botones - y + =====
     private fun setEdit(on: Boolean) {
         if (pads.size < 3) return
         resetTouch()
@@ -368,8 +414,8 @@ class FireService : AccessibilityService() {
             val pad = pads[i]
             pad.edit = on
             pad.active = false
-            pad.kx = 0f
-            pad.ky = 0f
+            pad.ox = 0f
+            pad.oy = 0f
             pad.label = when {
                 i == gearIdx -> if (on) "OK" else "EDIT"
                 on && i == slaveIdx -> "DISPARO"
@@ -390,12 +436,7 @@ class FireService : AccessibilityService() {
                 val v = Btn(this, k == 1)
                 val delta = if (k == 1) 1 else -1
                 v.setOnTouchListener { _, e -> onCtrlTouch(i, delta, e); true }
-                val lp = WindowManager.LayoutParams(b, b,
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                    PixelFormat.TRANSLUCENT)
-                lp.gravity = Gravity.TOP or Gravity.START
+                val lp = newParams(b, b, true)
                 wm.addView(v, lp)
                 ctrls.add(v)
                 ctrlLps.add(lp)
@@ -431,7 +472,7 @@ class FireService : AccessibilityService() {
         }
     }
 
-    // Cambia el tamaño del círculo i en pasos de 10 dp, sin mover su centro
+    // Cambia el tamaño del círculo i sin mover su centro (pasos de 10 dp, o de 4 dp si ya es chico)
     private fun resizePad(i: Int, delta: Int) {
         if (i >= lps.size || i >= pads.size) return
         val lp = lps[i]
@@ -464,7 +505,6 @@ class FireService : AccessibilityService() {
         }
     }
 
-    // Modo edición: arrastra un círculo para moverlo; el tamaño se cambia con sus botones - y +
     private fun editTouch(i: Int, e: MotionEvent) {
         val lp = lps[i]
         val pad = pads[i]
@@ -505,20 +545,34 @@ class FireService : AccessibilityService() {
             .apply()
     }
 
+    // ===== Dedo virtual =====
     private fun down() {
         gen++
         holdMode = prefs.getInt("mode", 0) == 1
         cancels = 0
         sentCount = 0
         // Posición REAL del círculo rojo en la pantalla (incluye el recorte de la cámara y las barras del sistema),
-        // para que el dedo virtual caiga justo debajo del rojo y no corrido hacia un lado
+        // para que el dedo virtual caiga justo debajo del rojo y no corrido hacia un lado.
+        // La diferencia ventana-pantalla solo se mide con el rojo quieto, porque justo después de moverlo
+        // el sistema tarda unos milisegundos en acomodarlo.
         val s = pads[slaveIdx]
-        val loc = IntArray(2)
-        s.getLocationOnScreen(loc)
-        sx = (loc[0] + s.width / 2f).coerceIn(0f, scrW - 1f)
-        sy = (loc[1] + s.height / 2f).coerceIn(0f, scrH - 1f)
+        val slp = lps[slaveIdx]
+        val winX = if (shifted) baseX else slp.x
+        val winY = if (shifted) baseY else slp.y
+        if (!shifted && s.isAttachedToWindow && s.width > 0 && SystemClock.uptimeMillis() - lastRedAt > 150L) {
+            val loc = IntArray(2)
+            s.getLocationOnScreen(loc)
+            val dx0 = loc[0] - slp.x
+            val dy0 = loc[1] - slp.y
+            if (Math.abs(dx0) < dp(150) && Math.abs(dy0) < dp(150)) {
+                offX = dx0
+                offY = dy0
+            }
+        }
+        sx = (winX + offX + slp.width / 2f).coerceIn(0f, scrW - 1f)
+        sy = (winY + offY + slp.height / 2f).coerceIn(0f, scrH - 1f)
         // El dedo virtual se mueve alrededor del centro del rojo, tanto como se desplaza el círculo
-        reach = maxOf(s.width / 2f * 0.65f, dp(12).toFloat())
+        reach = maxOf(slp.width / 2f * 0.65f, dp(12).toFloat())
         tx = sx
         ty = sy
         lx = sx
@@ -532,7 +586,7 @@ class FireService : AccessibilityService() {
         if (holdMode) holdStart() else burst()
     }
 
-    // Solo guarda hacia dónde apunta el joystick; el dedo virtual o la siguiente ráfaga usan esa posición
+    // Solo guarda hacia dónde apunta la bolita; el dedo virtual o la siguiente ráfaga usan esa posición
     private fun move(x: Float, y: Float) {
         tx = x.coerceIn(0f, scrW - 1f)
         ty = y.coerceIn(0f, scrH - 1f)
@@ -562,12 +616,13 @@ class FireService : AccessibilityService() {
             b.addStroke(StrokeDescription(path, i * 1000L / clicksPerSecond, tapMs, false))
         }
         val id = ++burstId
+        lastDispatchAt = SystemClock.uptimeMillis()
         val ok = dispatchGesture(b.build(),
             object : GestureResultCallback() {
                 override fun onCancelled(g: GestureDescription?) {
                     if (id != burstId || !held) return
                     cancels++
-                    if (cancels <= 5 || cancels % 20 == 0) note("toques: ráfaga " + id + " CANCELADA por el sistema (" + cancels + "), se repite")
+                    if (cancels <= 3 || cancels % 50 == 0) note("toques: ráfaga " + id + " cancelada por el sistema (" + cancels + "), se repite")
                     handler.removeCallbacks(burstRunnable)
                     handler.postDelayed(burstRunnable, 5L)
                 }
@@ -578,7 +633,7 @@ class FireService : AccessibilityService() {
     }
 
     // ===== Modo MANTENER PRESIONADO =====
-    // Un solo dedo virtual que se queda apretado en el rojo. Se encadenan tramos sin soltar: si el joystick se movió,
+    // Un solo dedo virtual que se queda apretado en el rojo. Se encadenan tramos sin soltar: si la bolita se movió,
     // el dedo avanza hasta ahí, y si no, se queda en el mismo punto. Si el sistema lo corta, se vuelve a poner.
     private fun holdStart() {
         stroke = StrokeDescription(Path().apply { moveTo(lx, ly) }, 0, dur, true)
@@ -607,6 +662,7 @@ class FireService : AccessibilityService() {
         val s = stroke ?: return
         val my = gen
         busy = true
+        lastDispatchAt = SystemClock.uptimeMillis()
         val ok = dispatchGesture(GestureDescription.Builder().addStroke(s).build(),
             object : GestureResultCallback() {
                 override fun onCompleted(g: GestureDescription?) {
@@ -619,7 +675,7 @@ class FireService : AccessibilityService() {
                     busy = false
                     stroke = null
                     cancels++
-                    if (cancels <= 5 || cancels % 20 == 0) note("mantener: tramo CANCELADO por el sistema (" + cancels + ")")
+                    if (cancels <= 3 || cancels % 50 == 0) note("mantener: tramo cancelado por el sistema (" + cancels + ")")
                     if (held) {
                         handler.postDelayed({
                             if (my == gen && held && stroke == null) holdStart()
@@ -630,7 +686,7 @@ class FireService : AccessibilityService() {
         if (!ok) {
             busy = false
             stroke = null
-            note("mantener: tramo RECHAZADO")
+            note("mantener: tramo rechazado")
         }
     }
 
