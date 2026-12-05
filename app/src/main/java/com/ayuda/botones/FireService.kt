@@ -23,6 +23,7 @@ class FireService : AccessibilityService() {
     private val clicksPerSecond = 100   // 130 toques en 1.3 segundos = 100 por segundo (uno cada 10 milisegundos)
     private val burstClicks = 10          // toques que se mandan juntos en cada ráfaga
     private val tapMs = 5L                // duración de cada toque en milisegundos
+    private val deadZone = 0.12f         // temblor del dedo que se ignora (0.12 = 12% del radio del verde)
     private val upSensitivity = 2.2f      // más sensibilidad al subir: 1.0 = normal, mayor = llega arriba con menos recorrido
     // ========================================================================================
 
@@ -242,12 +243,11 @@ class FireService : AccessibilityService() {
         val pad = pads[masterIdx]
         val r = pad.width / 2f
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
-            val loc = IntArray(2)
-            pad.getLocationOnScreen(loc)
-            gcx = loc[0] + r
-            gcy = loc[1] + pad.height / 2f
+            // El punto donde pones el dedo es el centro (neutral): así el rojo no se mueve hasta que arrastres
+            gcx = e.rawX
+            gcy = e.rawY
         }
-        // Se usan coordenadas de pantalla desde el centro original del verde, porque el verde se mueve mientras lo tocas
+        // Se usan coordenadas de pantalla desde ese punto, porque el verde se mueve mientras lo tocas
         var dx = (e.rawX - gcx) / r
         var dy = (e.rawY - gcy) / r
         if (dy < 0f) dy *= upSensitivity
@@ -255,6 +255,10 @@ class FireService : AccessibilityService() {
         if (len > 1f) {
             dx /= len
             dy /= len
+        } else if (len < deadZone) {
+            // Zona muerta: un pequeño temblor del dedo no mueve al rojo fuera del botón de disparo
+            dx = 0f
+            dy = 0f
         }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
