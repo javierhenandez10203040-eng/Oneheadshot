@@ -49,6 +49,10 @@ class FireService : AccessibilityService() {
     private var held = false
     private var tx = 0f
     private var ty = 0f
+    private var baseX = 0
+    private var baseY = 0
+    private var shifted = false
+    private val burstRunnable = Runnable { burst() }
     // Contador: cada toque nuevo invalida los avisos de gestos anteriores
     private var gen = 0
 
@@ -155,6 +159,7 @@ class FireService : AccessibilityService() {
     }
 
     private fun clearViews() {
+        shifted = false
         removeCtrls()
         pads.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
         pads.clear()
@@ -164,6 +169,8 @@ class FireService : AccessibilityService() {
     private fun resetTouch() {
         gen++
         held = false
+        handler.removeCallbacks(burstRunnable)
+        restoreRed()
     }
 
     private fun buildViews() {
@@ -182,7 +189,7 @@ class FireService : AccessibilityService() {
             val fy = prefs.getFloat(pre + i + "y", defFy[i])
             val size = dp(prefs.getInt(pre + i + "s", defSz[i]))
             val pad = Pad(this, fills[i])
-            pad.showKnob = (i == masterIdx || i == slaveIdx)
+            pad.showKnob = (i == masterIdx)
             pad.label = if (i == gearIdx) "EDIT" else ""
             pad.setOnTouchListener { _, e -> onPadTouch(i, e); true }
             addPad(pad, size, (w * fx - size / 2f).toInt(), (h * fy - size / 2f).toInt(), i != slaveIdx)
@@ -237,8 +244,8 @@ class FireService : AccessibilityService() {
         }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                showPress(dx, dy, true)
                 down()
+                showPress(dx, dy, true)
             }
             MotionEvent.ACTION_MOVE -> {
                 showPress(dx, dy, true)
@@ -251,7 +258,7 @@ class FireService : AccessibilityService() {
         }
     }
 
-    // El rojo copia al verde: su bolita se mueve igual y se ilumina mientras el dedo virtual lo presiona
+    // El círculo rojo obedece a la bolita del verde: se ilumina y se desplaza hacia donde ella va
     private fun showPress(dx: Float, dy: Float, on: Boolean) {
         if (pads.size < 3) return
         val m = pads[masterIdx]
@@ -259,11 +266,31 @@ class FireService : AccessibilityService() {
         m.kx = dx
         m.ky = dy
         m.active = on
-        s.kx = dx
-        s.ky = dy
         s.active = on
         m.invalidate()
         s.invalidate()
+        if (on) shiftRed(dx, dy) else restoreRed()
+    }
+
+    private fun shiftRed(dx: Float, dy: Float) {
+        if (lps.size < 3) return
+        val lp = lps[slaveIdx]
+        val nx = baseX + Math.round(dx * reach)
+        val ny = baseY + Math.round(dy * reach)
+        if (nx == lp.x && ny == lp.y) return
+        lp.x = nx
+        lp.y = ny
+        shifted = true
+        try { wm.updateViewLayout(pads[slaveIdx], lp) } catch (_: Exception) {}
+    }
+
+    private fun restoreRed() {
+        if (!shifted || lps.size < 3) return
+        val lp = lps[slaveIdx]
+        lp.x = baseX
+        lp.y = baseY
+        shifted = false
+        try { wm.updateViewLayout(pads[slaveIdx], lp) } catch (_: Exception) {}
     }
 
     // Activa o desactiva el modo edición (en edición aparecen los botones - y +)
@@ -426,9 +453,12 @@ class FireService : AccessibilityService() {
         sy = (loc[1] + s.height / 2f).coerceIn(0f, scrH - 1f)
         // La bolita del rojo llega a 65% de su radio: los clics se mueven justo hasta donde se ve la bolita
         reach = s.width / 2f * 0.65f
+        baseX = lps[slaveIdx].x
+        baseY = lps[slaveIdx].y
         tx = sx
         ty = sy
         held = true
+        handler.removeCallbacks(burstRunnable)
         burst()
     }
 
@@ -440,32 +470,23 @@ class FireService : AccessibilityService() {
 
     private fun up() {
         held = false
+        handler.removeCallbacks(burstRunnable)
     }
 
     // Una ráfaga: varios clics seguidos con unos pocos milisegundos entre uno y otro.
-    // Al terminar una ráfaga se manda la siguiente, mientras el verde siga presionado.
+    // La siguiente ráfaga se programa con reloj justo cuando termina el último clic de esta (sin esperar
+    // el aviso del sistema), para que no haya pausa entre ráfagas mientras el verde siga presionado.
     private fun burst() {
         if (!held) return
-        val my = gen
         val b = GestureDescription.Builder()
-        val n = minOf(burstClicks, GestureDescription.getMaxStrokeCount())
+        val n = maxOf(1, minOf(burstClicks, GestureDescription.getMaxStrokeCount()))
         for (i in 0 until n) {
             val path = Path()
             path.moveTo(tx, ty)
             b.addStroke(StrokeDescription(path, i * 1000L / clicksPerSecond, tapMs, false))
         }
-        dispatchGesture(b.build(),
-            object : GestureResultCallback() {
-                override fun onCompleted(g: GestureDescription?) {
-                    if (my != gen) return
-                    burst()
-                }
-                override fun onCancelled(g: GestureDescription?) {
-                    if (my != gen) return
-                    // Si el sistema canceló la ráfaga y el verde sigue presionado, se intenta otra vez
-                    burst()
-                }
-            }, null)
+        dispatchGesture(b.build(), null, null)
+        handler.postDelayed(burstRunnable, (n - 1) * 1000L / clicksPerSecond + tapMs + 2L)
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
