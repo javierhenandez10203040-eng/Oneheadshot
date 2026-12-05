@@ -49,9 +49,13 @@ class FireService : AccessibilityService() {
     private var held = false
     private var tx = 0f
     private var ty = 0f
-    private var baseX = 0
-    private var baseY = 0
-    private var shifted = false
+    // Posición original de cada círculo mientras se desplaza (0 = rojo, 1 = verde, 2 = EDIT)
+    private val baseXs = IntArray(3)
+    private val baseYs = IntArray(3)
+    private val shifted = BooleanArray(3)
+    // Centro del verde en pantalla al empezar a tocarlo
+    private var gcx = 0f
+    private var gcy = 0f
     private val burstRunnable = Runnable { burst() }
     // Contador: cada toque nuevo invalida los avisos de gestos anteriores
     private var gen = 0
@@ -159,7 +163,7 @@ class FireService : AccessibilityService() {
     }
 
     private fun clearViews() {
-        shifted = false
+        shifted.fill(false)
         removeCtrls()
         pads.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
         pads.clear()
@@ -170,7 +174,8 @@ class FireService : AccessibilityService() {
         gen++
         held = false
         handler.removeCallbacks(burstRunnable)
-        restoreRed()
+        restorePad(slaveIdx)
+        restorePad(masterIdx)
     }
 
     private fun buildViews() {
@@ -189,7 +194,7 @@ class FireService : AccessibilityService() {
             val fy = prefs.getFloat(pre + i + "y", defFy[i])
             val size = dp(prefs.getInt(pre + i + "s", defSz[i]))
             val pad = Pad(this, fills[i])
-            pad.showKnob = (i == masterIdx)
+            pad.showKnob = false
             pad.label = if (i == gearIdx) "EDIT" else ""
             pad.setOnTouchListener { _, e -> onPadTouch(i, e); true }
             addPad(pad, size, (w * fx - size / 2f).toInt(), (h * fy - size / 2f).toInt(), i != slaveIdx)
@@ -235,8 +240,15 @@ class FireService : AccessibilityService() {
         if (i != masterIdx) return
         val pad = pads[masterIdx]
         val r = pad.width / 2f
-        var dx = (e.x - r) / r
-        var dy = (e.y - r) / r
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            val loc = IntArray(2)
+            pad.getLocationOnScreen(loc)
+            gcx = loc[0] + r
+            gcy = loc[1] + pad.height / 2f
+        }
+        // Se usan coordenadas de pantalla desde el centro original del verde, porque el verde se mueve mientras lo tocas
+        var dx = (e.rawX - gcx) / r
+        var dy = (e.rawY - gcy) / r
         val len = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
         if (len > 1f) {
             dx /= len
@@ -258,39 +270,47 @@ class FireService : AccessibilityService() {
         }
     }
 
-    // El círculo rojo obedece a la bolita del verde: se ilumina y se desplaza hacia donde ella va
+    // El verde se desplaza hacia donde va el dedo y el rojo lo obedece; al soltar, los dos vuelven a su lugar
     private fun showPress(dx: Float, dy: Float, on: Boolean) {
         if (pads.size < 3) return
         val m = pads[masterIdx]
         val s = pads[slaveIdx]
-        m.kx = dx
-        m.ky = dy
         m.active = on
         s.active = on
         m.invalidate()
         s.invalidate()
-        if (on) shiftRed(dx, dy) else restoreRed()
+        if (on) {
+            shiftPad(slaveIdx, dx, dy, reach)
+            shiftPad(masterIdx, dx, dy, m.width / 2f * 0.65f)
+        } else {
+            restorePad(slaveIdx)
+            restorePad(masterIdx)
+        }
     }
 
-    private fun shiftRed(dx: Float, dy: Float) {
+    private fun shiftPad(i: Int, dx: Float, dy: Float, travel: Float) {
         if (lps.size < 3) return
-        val lp = lps[slaveIdx]
-        val nx = baseX + Math.round(dx * reach)
-        val ny = baseY + Math.round(dy * reach)
+        val lp = lps[i]
+        if (!shifted[i]) {
+            baseXs[i] = lp.x
+            baseYs[i] = lp.y
+        }
+        val nx = baseXs[i] + Math.round(dx * travel)
+        val ny = baseYs[i] + Math.round(dy * travel)
         if (nx == lp.x && ny == lp.y) return
         lp.x = nx
         lp.y = ny
-        shifted = true
-        try { wm.updateViewLayout(pads[slaveIdx], lp) } catch (_: Exception) {}
+        shifted[i] = true
+        try { wm.updateViewLayout(pads[i], lp) } catch (_: Exception) {}
     }
 
-    private fun restoreRed() {
-        if (!shifted || lps.size < 3) return
-        val lp = lps[slaveIdx]
-        lp.x = baseX
-        lp.y = baseY
-        shifted = false
-        try { wm.updateViewLayout(pads[slaveIdx], lp) } catch (_: Exception) {}
+    private fun restorePad(i: Int) {
+        if (!shifted[i] || lps.size < 3) return
+        val lp = lps[i]
+        lp.x = baseXs[i]
+        lp.y = baseYs[i]
+        shifted[i] = false
+        try { wm.updateViewLayout(pads[i], lp) } catch (_: Exception) {}
     }
 
     // Activa o desactiva el modo edición (en edición aparecen los botones - y +)
@@ -376,7 +396,9 @@ class FireService : AccessibilityService() {
         val lp = lps[i]
         val cx = lp.x + lp.width / 2f
         val cy = lp.y + lp.height / 2f
-        val ns = (lp.width + delta * dp(10)).coerceIn(dp(30), minOf(scrW, scrH))
+        val step = if (lp.width <= dp(40)) dp(4) else dp(10)
+        val minSize = if (i == slaveIdx) dp(10) else dp(30)
+        val ns = (lp.width + delta * step).coerceIn(minSize, minOf(scrW, scrH))
         lp.width = ns
         lp.height = ns
         lp.x = (cx - ns / 2f).toInt()
@@ -452,9 +474,7 @@ class FireService : AccessibilityService() {
         sx = (loc[0] + s.width / 2f).coerceIn(0f, scrW - 1f)
         sy = (loc[1] + s.height / 2f).coerceIn(0f, scrH - 1f)
         // La bolita del rojo llega a 65% de su radio: los clics se mueven justo hasta donde se ve la bolita
-        reach = s.width / 2f * 0.65f
-        baseX = lps[slaveIdx].x
-        baseY = lps[slaveIdx].y
+        reach = maxOf(s.width / 2f * 0.65f, dp(12).toFloat())
         tx = sx
         ty = sy
         held = true
