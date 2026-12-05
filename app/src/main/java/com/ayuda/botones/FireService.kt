@@ -33,7 +33,9 @@ class FireService : AccessibilityService() {
     private val tapMs = 5L                // duración de cada toque en milisegundos
     private val dur = 40L                 // modo mantener presionado: duración de cada tramo del dedo virtual
     private val deadZone = 0.12f         // temblor del dedo que se ignora (0.12 = 12% del radio del verde)
-    private val upSensitivity = 2.2f      // más sensibilidad al subir: 1.0 = normal, mayor = llega arriba con menos recorrido
+    private val upSensitivity = 2.6f      // más sensibilidad en la zona de arriba: 1.0 = normal, mayor = llega al borde con menos recorrido
+    private val upZoneDeg = 75f           // la zona de arriba abarca hasta 75° a cada lado de la vertical (donde arriba = 0°)
+    private val upFadeDeg = 30f           // de 75° a 105° la sensibilidad baja poco a poco hasta la normal, sin saltos
     // ========================================================================================
 
     // Elementos: 0 = rojo (disparo), 1 = verde (joystick), 2 = botón EDIT
@@ -273,7 +275,16 @@ class FireService : AccessibilityService() {
         // Se usan coordenadas de pantalla desde ese punto, porque el verde se mueve mientras lo tocas
         var dx = (e.rawX - gcx) / r
         var dy = (e.rawY - gcy) / r
-        if (dy < 0f) dy *= upSensitivity
+        // Zona de arriba: hasta 75° a cada lado de la vertical. Ahí el joystick es más sensible,
+        // tanto al subir como al girar hacia los lados mientras apuntas hacia arriba
+        val ang = Math.toDegrees(Math.atan2(Math.abs(dx).toDouble(), (-dy).toDouble())).toFloat()
+        val g = when {
+            ang <= upZoneDeg -> upSensitivity
+            ang < upZoneDeg + upFadeDeg -> upSensitivity + (1f - upSensitivity) * (ang - upZoneDeg) / upFadeDeg
+            else -> 1f
+        }
+        dx *= g
+        dy *= g
         val len = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
         if (len > 1f) {
             dx /= len
