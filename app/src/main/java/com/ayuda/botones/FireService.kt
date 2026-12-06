@@ -74,6 +74,32 @@ class FireService : AccessibilityService() {
     private var lastDispatchAt = 0L
     private var pressAt = 0L
     private val burstRunnable = Runnable { burst() }
+
+    // Motor avanzado: el toque virtual lo manda Shizuku (con permisos de ADB) y no el servicio de accesibilidad
+    private var shz = false
+    private var shzDev = 0
+    private var shzCuts = 0
+    private var shzCycles = 0
+    private var lastEngine = -1
+    private val devIds = intArrayOf(-1, 0, 9999)
+    private var lastMoveSent = 0L
+    private var shzMovePending = false
+    private val shzMoveRunnable = Runnable {
+        shzMovePending = false
+        if (held && shz && holdMode) {
+            lastMoveSent = SystemClock.uptimeMillis()
+            lastDispatchAt = lastMoveSent
+            ShizukuLink.touch(MotionEvent.ACTION_MOVE, tx, ty, devIds[shzDev])
+        }
+    }
+    private val pingRunnable = object : Runnable {
+        override fun run() {
+            if (held && shz) {
+                ShizukuLink.ping()
+                handler.postDelayed(this, 400L)
+            }
+        }
+    }
     private var stroke: StrokeDescription? = null
     private var busy = false
     private var ending = false
@@ -219,6 +245,7 @@ class FireService : AccessibilityService() {
 
     private fun resetTouch() {
         releaseNow()
+        releaseShz()
         gen++
         held = false
         busy = false
@@ -259,6 +286,8 @@ class FireService : AccessibilityService() {
         instance = this
         note("servicio listo: " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE +
             " (API " + Build.VERSION.SDK_INT + "), trazos maximos " + GestureDescription.getMaxStrokeCount())
+        ShizukuLink.init()
+        if (prefs.getInt("engine", 0) == 1) ShizukuLink.tryBind(this)
         resetTouch()
         buildViews()
     }
@@ -309,9 +338,25 @@ class FireService : AccessibilityService() {
                 val now = SystemClock.uptimeMillis()
                 if (cancel && held && now - lastDispatchAt < 100) {
                     // El sistema cortó el dedo real justo después de mandar un toque virtual
-                    cuts++
-                    if (cuts >= 2) verdict = 2
-                    note("verde CANCEL: el sistema cortó tu dedo justo después de un toque virtual")
+                    if (shz) {
+                        shzCuts++
+                        note("verde CANCEL [shizuku, identidad " + devIds[shzDev] + "]: el sistema cortó tu dedo")
+                        if (shzCuts >= 2) {
+                            shzCuts = 0
+                            shzCycles++
+                            if (shzCycles >= devIds.size) {
+                                verdict = 2
+                                note("shizuku: ninguna identidad evitó el corte; este teléfono solo deja un dedo a la vez")
+                            } else {
+                                shzDev = (shzDev + 1) % devIds.size
+                                note("shizuku: pruebo otra identidad del dedo virtual: " + devIds[shzDev])
+                            }
+                        }
+                    } else {
+                        cuts++
+                        if (cuts >= 2) verdict = 2
+                        note("verde CANCEL: el sistema cortó tu dedo justo después de un toque virtual")
+                    }
                 } else {
                     if (!cancel && now - pressAt > 400 && verdict != 2) verdict = 1
                     note(if (cancel) "verde CANCEL" else "verde UP (soltaste)")
@@ -582,20 +627,70 @@ class FireService : AccessibilityService() {
         busy = false
         stroke = null
         handler.removeCallbacks(burstRunnable)
-        note("verde DOWN modo=" + (if (holdMode) "mantener" else "toques") + " en " + sx.toInt() + "," + sy.toInt())
-        if (holdMode) holdStart() else burst()
+        // ¿Este toque lo manda Shizuku o la accesibilidad?
+        val engine = prefs.getInt("engine", 0)
+        if (engine != lastEngine) {
+            lastEngine = engine
+            cuts = 0
+            shzCuts = 0
+            shzCycles = 0
+            verdict = 0
+        }
+        shz = engine == 1 && ShizukuLink.ready()
+        if (engine == 1 && !shz) {
+            ShizukuLink.tryBind(this)
+            note("shizuku: todavía no está listo, en este toque uso accesibilidad")
+        }
+        note("verde DOWN modo=" + (if (holdMode) "mantener" else "toques") +
+            (if (shz) " [shizuku, identidad " + devIds[shzDev] + "]" else "") +
+            " en " + sx.toInt() + "," + sy.toInt())
+        if (shz) {
+            lastDispatchAt = SystemClock.uptimeMillis()
+            if (holdMode) ShizukuLink.touch(MotionEvent.ACTION_DOWN, sx, sy, devIds[shzDev])
+            else ShizukuLink.taps(true, sx, sy, 1000 / clicksPerSecond, devIds[shzDev])
+            handler.removeCallbacks(pingRunnable)
+            handler.postDelayed(pingRunnable, 400L)
+        } else if (holdMode) {
+            holdStart()
+        } else {
+            burst()
+        }
     }
 
     // Solo guarda hacia dónde apunta la bolita; el dedo virtual o la siguiente ráfaga usan esa posición
     private fun move(x: Float, y: Float) {
         tx = x.coerceIn(0f, scrW - 1f)
         ty = y.coerceIn(0f, scrH - 1f)
+        if (shz) {
+            if (!held) return
+            if (holdMode) {
+                val now = SystemClock.uptimeMillis()
+                val wait = 8L - (now - lastMoveSent)
+                if (wait <= 0L) {
+                    handler.removeCallbacks(shzMoveRunnable)
+                    shzMovePending = false
+                    lastMoveSent = now
+                    lastDispatchAt = now
+                    ShizukuLink.touch(MotionEvent.ACTION_MOVE, tx, ty, devIds[shzDev])
+                } else if (!shzMovePending) {
+                    shzMovePending = true
+                    handler.postDelayed(shzMoveRunnable, wait)
+                }
+            } else {
+                ShizukuLink.setTarget(tx, ty)
+            }
+            return
+        }
         if (holdMode && held && !busy) holdNext()
     }
 
     private fun up() {
         held = false
         handler.removeCallbacks(burstRunnable)
+        if (shz) {
+            releaseShz()
+            return
+        }
         if (holdMode) {
             ending = true
             if (!busy) holdNext()
@@ -690,6 +785,20 @@ class FireService : AccessibilityService() {
         }
     }
 
+    // Suelta el dedo virtual de Shizuku (al soltar, al girar la pantalla o al entrar a editar)
+    private fun releaseShz() {
+        if (!shz) return
+        shz = false
+        handler.removeCallbacks(pingRunnable)
+        handler.removeCallbacks(shzMoveRunnable)
+        shzMovePending = false
+        if (holdMode) {
+            ShizukuLink.touch(MotionEvent.ACTION_UP, tx, ty, devIds[shzDev])
+        } else {
+            ShizukuLink.taps(false, tx, ty, 10, devIds[shzDev])
+        }
+    }
+
     // Suelta el dedo virtual de inmediato (al girar la pantalla o al entrar a editar)
     private fun releaseNow() {
         val s = stroke ?: return
@@ -704,6 +813,7 @@ class FireService : AccessibilityService() {
     override fun onInterrupt() {}
     override fun onDestroy() {
         instance = null
+        releaseShz()
         handler.removeCallbacksAndMessages(null)
         if (::wm.isInitialized) clearViews()
         super.onDestroy()

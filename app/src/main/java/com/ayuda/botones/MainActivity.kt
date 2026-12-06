@@ -33,7 +33,17 @@ class MainActivity : Activity() {
         Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE +
             " (API " + Build.VERSION.SDK_INT + "), " + versionText()
 
+    private fun shizukuText(): String {
+        return when {
+            !ShizukuLink.running() -> "Shizuku: apagado. Ábrelo y arráncalo con depuración inalámbrica."
+            !ShizukuLink.granted() -> "Shizuku: encendido, falta darle permiso a esta app (botón de abajo)."
+            ShizukuLink.ready() -> "Shizuku: LISTO (" + ShizukuLink.info + ")"
+            else -> "Shizuku: permiso dado, conectando el servicio de toques..."
+        }
+    }
+
     private fun statusText(): String {
+        val engine = getSharedPreferences("cfg", Context.MODE_PRIVATE).getInt("engine", 0)
         val svc = if (FireService.instance == null)
             "Servicio: APAGADO. Actívalo en Accesibilidad."
         else
@@ -44,7 +54,8 @@ class MainActivity : Activity() {
                 "Es una limitación de este teléfono, no de tu configuración: el joystick puede soltarse solo."
             else -> "Compatibilidad: sin datos todavía. Mantén presionado el círculo verde unos segundos y vuelve aquí."
         }
-        return svc + "\n" + comp + "\n" + deviceLine()
+        val shz = if (engine == 1) "\n" + shizukuText() else ""
+        return svc + "\n" + comp + shz + "\n" + deviceLine()
     }
 
     override fun onCreate(b: Bundle?) {
@@ -55,6 +66,12 @@ class MainActivity : Activity() {
                 "Modo actual: MANTENER PRESIONADO. Toca para cambiar a toques seguidos."
             else
                 "Modo actual: TOQUES SEGUIDOS (100 por segundo). Toca para cambiar a mantener presionado."
+
+        fun engineText(): String =
+            if (prefs.getInt("engine", 0) == 1)
+                "Motor: SHIZUKU (avanzado, experimental). Toca para volver a ACCESIBILIDAD."
+            else
+                "Motor: ACCESIBILIDAD (normal). Toca para probar el modo avanzado con SHIZUKU."
 
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 80, 40, 40) }
         statusView = TextView(this).apply {
@@ -82,6 +99,42 @@ class MainActivity : Activity() {
             setOnClickListener {
                 prefs.edit().putInt("mode", if (prefs.getInt("mode", 0) == 1) 0 else 1).apply()
                 text = modeText()
+            }
+        })
+        l.addView(Button(this).apply {
+            text = engineText()
+            setOnClickListener {
+                val next = if (prefs.getInt("engine", 0) == 1) 0 else 1
+                prefs.edit().putInt("engine", next).apply()
+                FireService.verdict = 0
+                if (next == 1) {
+                    ShizukuLink.init()
+                    ShizukuLink.tryBind(this@MainActivity)
+                }
+                text = engineText()
+                statusView.text = statusText()
+            }
+        })
+        l.addView(Button(this).apply {
+            text = "Dar permiso a Shizuku"
+            setOnClickListener {
+                ShizukuLink.init()
+                if (!ShizukuLink.running()) {
+                    Toast.makeText(this@MainActivity, "Primero arranca Shizuku", Toast.LENGTH_LONG).show()
+                } else {
+                    ShizukuLink.requestPermission()
+                }
+            }
+        })
+        l.addView(Button(this).apply {
+            text = "Abrir Shizuku"
+            setOnClickListener {
+                val i = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                if (i == null) {
+                    Toast.makeText(this@MainActivity, "No encuentro la app Shizuku; ábrela tú", Toast.LENGTH_LONG).show()
+                } else {
+                    startActivity(i)
+                }
             }
         })
         l.addView(Button(this).apply {
@@ -132,9 +185,15 @@ class MainActivity : Activity() {
                 "y la bolita blanca se mueve igual. La bolita es la que manda: el círculo rojo la obedece, " +
                 "se desplaza igual y el dedo virtual lo sigue. Lo que muevas hacia abajo se ignora. " +
                 "Al soltar, todo vuelve a su lugar. Mientras lo mantengas presionado, el rojo se presiona solo.\n\n" +
-                "Hay dos modos (el botón de arriba los cambia): TOQUES SEGUIDOS (100 por segundo) o MANTENER PRESIONADO " +
+                "Hay dos modos (el botón de modo los cambia): TOQUES SEGUIDOS (100 por segundo) o MANTENER PRESIONADO " +
                 "(un solo dedo virtual que se queda apretado en el rojo y se arrastra contigo). " +
                 "Si el sistema corta el toque, la app lo vuelve a poner sola.\n\n" +
+                "MODO AVANZADO (Shizuku, experimental): en vez del servicio de accesibilidad, el toque virtual lo manda " +
+                "Shizuku con permisos de ADB, y eso evita que tu dedo y el toque virtual se cancelen entre sí. " +
+                "Para usarlo: 1) arranca Shizuku con depuración inalámbrica (Android 11 o más; hay que repetirlo " +
+                "después de cada reinicio); 2) toca \"Dar permiso a Shizuku\"; 3) cambia el motor a SHIZUKU. " +
+                "Si tu teléfono corta tu dedo de todos modos, la app prueba otras identidades del dedo virtual " +
+                "y lo anota en el registro.\n\n" +
                 "Para que el celular no cierre el servicio: en \"Permisos y batería de esta app\" pon la batería en " +
                 "\"Sin restricciones\"."
         })
@@ -143,6 +202,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ShizukuLink.init()
+        ShizukuLink.onChange = { runOnUiThread { statusView.text = statusText() } }
+        if (getSharedPreferences("cfg", Context.MODE_PRIVATE).getInt("engine", 0) == 1) {
+            ShizukuLink.tryBind(this)
+        }
         statusView.text = statusText()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        ShizukuLink.onChange = null
     }
 }
