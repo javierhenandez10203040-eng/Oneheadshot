@@ -35,7 +35,13 @@ object ShizukuLink {
                     "sin datos"
                 }
                 failNoted = false
-                FireService.note("shizuku: listo (" + info + ")")
+                if (info.contains("via FALLO")) {
+                    // El servicio arrancó pero este Android no dejó inyectar toques: se sigue con accesibilidad
+                    service = null
+                    FireService.note("shizuku: este Android no dejó inyectar toques (" + info + "); uso accesibilidad")
+                } else {
+                    FireService.note("shizuku: listo (" + info + ")")
+                }
             } else {
                 FireService.note("shizuku: el servicio no respondió")
             }

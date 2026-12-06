@@ -81,6 +81,7 @@ class FireService : AccessibilityService() {
     private var shzCuts = 0
     private var shzCycles = 0
     private var lastEngine = -1
+    private var shzInfoCount = 0
     private val devIds = intArrayOf(-1, 0, 9999)
     private var lastMoveSent = 0L
     private var shzMovePending = false
@@ -286,8 +287,12 @@ class FireService : AccessibilityService() {
         instance = this
         note("servicio listo: " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE +
             " (API " + Build.VERSION.SDK_INT + "), trazos maximos " + GestureDescription.getMaxStrokeCount())
-        ShizukuLink.init()
-        if (prefs.getInt("engine", 0) == 1) ShizukuLink.tryBind(this)
+        try {
+            ShizukuLink.init()
+            if (prefs.getInt("engine", 0) == 1) ShizukuLink.tryBind(this)
+        } catch (t: Throwable) {
+            note("shizuku: no disponible (" + t.javaClass.simpleName + ")")
+        }
         resetTouch()
         buildViews()
     }
@@ -796,6 +801,18 @@ class FireService : AccessibilityService() {
             ShizukuLink.touch(MotionEvent.ACTION_UP, tx, ty, devIds[shzDev])
         } else {
             ShizukuLink.taps(false, tx, ty, 10, devIds[shzDev])
+        }
+        // Las primeras veces, anota cuantos eventos mando el servicio y si hubo errores
+        if (shzInfoCount < 8) {
+            shzInfoCount++
+            handler.postDelayed({
+                val i = try {
+                    ShizukuLink.service?.info()
+                } catch (t: Throwable) {
+                    null
+                }
+                if (i != null) note("shizuku estado: " + i)
+            }, 150L)
         }
     }
 

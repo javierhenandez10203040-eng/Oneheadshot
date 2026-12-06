@@ -202,16 +202,22 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        ShizukuLink.init()
-        ShizukuLink.onChange = { runOnUiThread { statusView.text = statusText() } }
-        if (getSharedPreferences("cfg", Context.MODE_PRIVATE).getInt("engine", 0) == 1) {
-            ShizukuLink.tryBind(this)
+        try {
+            ShizukuLink.init()
+            ShizukuLink.onChange = { runOnUiThread { statusView.text = statusText() } }
+            if (getSharedPreferences("cfg", Context.MODE_PRIVATE).getInt("engine", 0) == 1) {
+                ShizukuLink.tryBind(this)
+            }
+        } catch (_: Throwable) {
         }
         statusView.text = statusText()
     }
 
     override fun onPause() {
         super.onPause()
-        ShizukuLink.onChange = null
+        try {
+            ShizukuLink.onChange = null
+        } catch (_: Throwable) {
+        }
     }
 }

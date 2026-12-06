@@ -61,6 +61,13 @@ class InputService : IInputService.Stub() {
             return true
         } catch (_: Throwable) {
         }
+        try {
+            injectM = c.getMethod("injectInputEventToTarget", ie, ip, ip)
+            injectArgs = 3
+            target = inst
+            return true
+        } catch (_: Throwable) {
+        }
         return false
     }
 
@@ -71,19 +78,7 @@ class InputService : IInputService.Stub() {
             displayM = null
         }
         val tries = ArrayList<String>()
-        // Camino 1: InputManager (lo que usa la herramienta "input" del sistema)
-        try {
-            val c = Class.forName("android.hardware.input.InputManager")
-            val inst = c.getDeclaredMethod("getInstance").invoke(null)
-            if (pick(inst, c)) {
-                how = "InputManager"
-                return
-            }
-            tries.add("InputManager sin metodo")
-        } catch (t: Throwable) {
-            tries.add("InputManager: " + describe(t))
-        }
-        // Camino 2: el servicio "input" directo
+        // Camino 1: el servicio "input" directo (no necesita contexto de app)
         try {
             val sm = Class.forName("android.os.ServiceManager")
             val binder = sm.getMethod("getService", String::class.java).invoke(null, "input") as IBinder
@@ -96,6 +91,30 @@ class InputService : IInputService.Stub() {
             tries.add("IInputManager sin metodo")
         } catch (t: Throwable) {
             tries.add("IInputManager: " + describe(t))
+        }
+        // Camino 2: InputManagerGlobal (Android 14 en adelante)
+        try {
+            val c = Class.forName("android.hardware.input.InputManagerGlobal")
+            val inst = c.getDeclaredMethod("getInstance").invoke(null)
+            if (pick(inst, c)) {
+                how = "InputManagerGlobal"
+                return
+            }
+            tries.add("InputManagerGlobal sin metodo")
+        } catch (t: Throwable) {
+            tries.add("InputManagerGlobal: " + describe(t))
+        }
+        // Camino 3: InputManager (lo que usa la herramienta "input" del sistema)
+        try {
+            val c = Class.forName("android.hardware.input.InputManager")
+            val inst = c.getDeclaredMethod("getInstance").invoke(null)
+            if (pick(inst, c)) {
+                how = "InputManager"
+                return
+            }
+            tries.add("InputManager sin metodo")
+        } catch (t: Throwable) {
+            tries.add("InputManager: " + describe(t))
         }
         how = "FALLO (" + tries.joinToString("; ") + ")"
     }
