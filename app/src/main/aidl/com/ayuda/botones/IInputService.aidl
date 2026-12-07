@@ -16,4 +16,8 @@ interface IInputService {
     oneway void ping() = 5;
     // Datos para el diagnostico
     String info() = 6;
+    // Motor nativo: rotación de la pantalla (0 a 3) y su ancho y alto actuales en píxeles
+    oneway void evConfig(int rot, int w, int h) = 7;
+    // Informe de la pantalla táctil para el diagnóstico del motor nativo
+    String evReport() = 8;
 }

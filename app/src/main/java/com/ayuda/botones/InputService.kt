@@ -5,7 +5,18 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
+import java.io.FileOutputStream
 import java.lang.reflect.Method
+
+private const val EV_DEV = -2   // identidad especial: toque nativo (evdev)
+private const val EV_SYN = 0
+private const val EV_ABS = 3
+private const val A_SLOT = 0x2f
+private const val A_MAJOR = 0x30
+private const val A_X = 0x35
+private const val A_Y = 0x36
+private const val A_TRACK = 0x39
+private const val A_PRESS = 0x3a
 
 // Esta clase corre DENTRO del proceso que Shizuku arranca con permisos de ADB (no dentro de la app).
 // Aquí se mandan los toques como lo haría "adb shell input", pero con un dedo que se queda presionado.
@@ -32,8 +43,31 @@ class InputService : IInputService.Stub() {
     @Volatile private var tapX = 0f
     @Volatile private var tapY = 0f
 
+    // Motor nativo (evdev); estos campos van antes del bloque init para que no se reinicien
+    private val evSize = if (android.os.Process.is64Bit()) 24 else 16
+    private var evOut: FileOutputStream? = null
+    private var evErr = "sin iniciar"
+    private var evInfo = "evdev sin iniciar"
+    private var evDev: EvDev? = null
+    private var evSlot = 0
+    private var evTid = 0
+    private var evIsDown = false
+    private var evRot = 0
+    private var evW = 1080
+    private var evH = 2400
+    private var evSent = 0
+    private var evFails = 0
+    private var evLastErr = ""
+    private val evLines = ArrayList<String>()
+
     init {
         setup()
+        try {
+            evSetup()
+        } catch (t: Throwable) {
+            evInfo = "evdev FALLO (" + describe(t) + ")"
+            evLines.add("evdev: error al iniciar: " + describe(t))
+        }
         startWatchdog()
     }
 
@@ -151,10 +185,262 @@ class InputService : IInputService.Stub() {
         }
     }
 
+    // ===== Motor nativo (evdev) =====
+    // El dedo virtual se escribe directo en el dispositivo táctil del teléfono, como si fuera otro dedo de la pantalla.
+    // Así el sistema ve un solo dispositivo con varios dedos y no corta tu dedo real (lo hace cuando el toque
+    // viene de otro dispositivo, como pasa con la accesibilidad o con "input").
+    private class EvDev {
+        var path = ""
+        var name = ""
+        var hasX = false
+        var hasY = false
+        var slotMax = -1
+        var minX = 0
+        var maxX = 0
+        var minY = 0
+        var maxY = 0
+        var trMax = 65535
+        var major = 0
+        var press = 0
+        var direct = false
+    }
+
+    // Busca la pantalla táctil con "getevent" y abre su archivo para escribir
+    private fun evSetup() {
+        val devs = ArrayList<EvDev>()
+        try {
+            val p = ProcessBuilder("/system/bin/getevent", "-pl").redirectErrorStream(true).start()
+            val lines = ArrayList<String>()
+            val th = Thread {
+                try {
+                    p.inputStream.bufferedReader().forEachLine { lines.add(it) }
+                } catch (_: Throwable) {
+                }
+            }
+            th.start()
+            th.join(4000)
+            if (th.isAlive) {
+                p.destroy()
+                evErr = "getevent no respondió"
+                evInfo = "evdev FALLO (" + evErr + ")"
+                evLines.add("evdev: " + evErr)
+                return
+            }
+            val re = Regex("(ABS_[A-Z_0-9]+)\\s*:\\s*value\\s+(-?\\d+),\\s*min\\s+(-?\\d+),\\s*max\\s+(-?\\d+)")
+            var cur: EvDev? = null
+            for (ln in lines) {
+                if (ln.startsWith("add device")) {
+                    val nd = EvDev()
+                    nd.path = ln.substringAfter(": ").trim()
+                    devs.add(nd)
+                    cur = nd
+                    continue
+                }
+                val d = cur ?: continue
+                if (ln.contains("name:")) {
+                    d.name = ln.substringAfter('"').substringBeforeLast('"')
+                    continue
+                }
+                if (ln.contains("INPUT_PROP_DIRECT")) d.direct = true
+                val m = re.find(ln) ?: continue
+                val mn = m.groupValues[3].toInt()
+                val mx = m.groupValues[4].toInt()
+                when (m.groupValues[1]) {
+                    "ABS_MT_SLOT" -> d.slotMax = mx
+                    "ABS_MT_POSITION_X" -> {
+                        d.hasX = true
+                        d.minX = mn
+                        d.maxX = mx
+                    }
+                    "ABS_MT_POSITION_Y" -> {
+                        d.hasY = true
+                        d.minY = mn
+                        d.maxY = mx
+                    }
+                    "ABS_MT_TRACKING_ID" -> d.trMax = mx
+                    "ABS_MT_TOUCH_MAJOR" -> d.major = mx
+                    "ABS_MT_PRESSURE" -> d.press = mx
+                    else -> {}
+                }
+            }
+        } catch (t: Throwable) {
+            evErr = "getevent: " + describe(t)
+            evInfo = "evdev FALLO (" + evErr + ")"
+            evLines.add("evdev: " + evErr)
+            return
+        }
+        val cands = devs.filter { it.hasX && it.hasY && it.slotMax >= 1 }
+        val pick = cands.firstOrNull { it.direct } ?: cands.maxByOrNull { it.maxX }
+        evLines.add("evdev: dispositivos de entrada vistos: " + devs.size + ", pantallas multitoque: " + cands.size +
+            ", /dev/uinput escribible: " + (if (java.io.File("/dev/uinput").canWrite()) "si" else "no"))
+        if (pick == null) {
+            evErr = "no encontré la pantalla táctil entre los dispositivos"
+            evInfo = "evdev FALLO (" + evErr + ")"
+            evLines.add("evdev: " + evErr)
+            return
+        }
+        evDev = pick
+        evSlot = pick.slotMax
+        val desc = pick.path + " \"" + pick.name + "\" x " + pick.minX + ".." + pick.maxX + " y " + pick.minY + ".." + pick.maxY +
+            " huecos 0.." + pick.slotMax + " id max " + pick.trMax + " mayor " + pick.major + " presion " + pick.press
+        try {
+            evOut = FileOutputStream(pick.path)
+            evErr = ""
+            evInfo = "evdev OK"
+            evLines.add("evdev: puedo escribir en " + desc)
+            // Por si quedó un dedo virtual pegado de una vez anterior
+            evWrite(evUpFrame())
+        } catch (t: Throwable) {
+            evErr = "no puedo escribir en " + pick.path + ": " + describe(t)
+            evInfo = "evdev FALLO (" + evErr + ")"
+            evLines.add("evdev: " + evErr + " [" + desc + "]")
+        }
+    }
+
+    // Escribe varios eventos de una vez (tipo, código, valor, tipo, código, valor...) en el dispositivo táctil
+    private fun evWrite(ev: IntArray): Boolean {
+        val out = evOut ?: return false
+        val n = ev.size / 3
+        if (n == 0) return false
+        val b = java.nio.ByteBuffer.allocate(n * evSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until n) {
+            if (evSize == 24) {
+                b.putLong(0L)
+                b.putLong(0L)
+            } else {
+                b.putInt(0)
+                b.putInt(0)
+            }
+            b.putShort(ev[i * 3].toShort())
+            b.putShort(ev[i * 3 + 1].toShort())
+            b.putInt(ev[i * 3 + 2])
+        }
+        return try {
+            out.write(b.array())
+            evSent += n
+            true
+        } catch (t: Throwable) {
+            evFails++
+            evLastErr = describe(t)
+            false
+        }
+    }
+
+    // Antes de cada valor se repite el hueco (el sistema ignora la repetición): si el controlador de la pantalla
+    // cambia de hueco justo en medio, el valor no cae en el dedo de otro.
+    private fun evDownFrame(rx: Int, ry: Int, tid: Int): IntArray {
+        val d = evDev ?: return IntArray(0)
+        val l = ArrayList<Int>()
+        fun add(t: Int, c: Int, v: Int) {
+            l.add(t)
+            l.add(c)
+            l.add(v)
+        }
+        add(EV_ABS, A_SLOT, evSlot)
+        add(EV_ABS, A_TRACK, tid)
+        add(EV_ABS, A_SLOT, evSlot)
+        add(EV_ABS, A_X, rx)
+        add(EV_ABS, A_SLOT, evSlot)
+        add(EV_ABS, A_Y, ry)
+        if (d.major > 0) {
+            add(EV_ABS, A_SLOT, evSlot)
+            add(EV_ABS, A_MAJOR, maxOf(1, minOf(d.major, 12)))
+        }
+        if (d.press > 0) {
+            add(EV_ABS, A_SLOT, evSlot)
+            add(EV_ABS, A_PRESS, maxOf(1, d.press / 4))
+        }
+        add(EV_SYN, 0, 0)
+        return l.toIntArray()
+    }
+
+    private fun evMoveFrame(rx: Int, ry: Int): IntArray {
+        return intArrayOf(
+            EV_ABS, A_SLOT, evSlot,
+            EV_ABS, A_X, rx,
+            EV_ABS, A_SLOT, evSlot,
+            EV_ABS, A_Y, ry,
+            EV_SYN, 0, 0
+        )
+    }
+
+    private fun evUpFrame(): IntArray {
+        return intArrayOf(
+            EV_ABS, A_SLOT, evSlot,
+            EV_ABS, A_TRACK, -1,
+            EV_SYN, 0, 0
+        )
+    }
+
+    // Convierte un punto de la pantalla (en la rotación actual) a las unidades del panel táctil, que siempre
+    // están en la orientación natural del teléfono
+    private fun evRaw(x: Float, y: Float): IntArray {
+        val d = evDev ?: return intArrayOf(0, 0)
+        val sw = maxOf(1, evW).toFloat()
+        val sh = maxOf(1, evH).toFloat()
+        val nx: Float
+        val ny: Float
+        when (evRot) {
+            1 -> {
+                nx = 1f - y / sh
+                ny = x / sw
+            }
+            2 -> {
+                nx = 1f - x / sw
+                ny = 1f - y / sh
+            }
+            3 -> {
+                nx = y / sh
+                ny = 1f - x / sw
+            }
+            else -> {
+                nx = x / sw
+                ny = y / sh
+            }
+        }
+        val rx = Math.round(d.minX + nx.coerceIn(0f, 1f) * (d.maxX - d.minX))
+        val ry = Math.round(d.minY + ny.coerceIn(0f, 1f) * (d.maxY - d.minY))
+        return intArrayOf(rx, ry)
+    }
+
+    private fun evSend(action: Int, x: Float, y: Float) {
+        val d = evDev ?: return
+        if (evOut == null) return
+        if (action == MotionEvent.ACTION_DOWN) {
+            val c = evRaw(x, y)
+            val span = minOf(50, maxOf(1, d.trMax))
+            val tid = maxOf(0, d.trMax - (evTid++ % span))
+            evIsDown = true
+            evWrite(evDownFrame(c[0], c[1], tid))
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            if (!evIsDown) return
+            val c = evRaw(x, y)
+            evWrite(evMoveFrame(c[0], c[1]))
+        } else if (action == MotionEvent.ACTION_UP) {
+            if (!evIsDown) return
+            evIsDown = false
+            evWrite(evUpFrame())
+        }
+    }
+
+    override fun evConfig(rot: Int, w: Int, h: Int) {
+        evRot = rot
+        evW = w
+        evH = h
+    }
+
+    override fun evReport(): String {
+        return evLines.joinToString("\n")
+    }
+
     private fun sendLocked(action: Int, x: Float, y: Float, dev: Int) {
         lastX = x
         lastY = y
         lastDev = dev
+        if (dev == EV_DEV) {
+            evSend(action, x, y)
+            return
+        }
         val e = event(action, x, y, dev)
         inject(e)
         e.recycle()
@@ -267,7 +553,10 @@ class InputService : IInputService.Stub() {
 
     override fun info(): String {
         return "uid " + android.os.Process.myUid() + ", via " + how + ", enviados " + sent + ", fallos " + fails +
-            (if (lastErr.isEmpty()) "" else ", ultimo error " + lastErr)
+            (if (lastErr.isEmpty()) "" else ", ultimo error " + lastErr) +
+            ", " + evInfo +
+            (if (evSent > 0 || evFails > 0) " (eventos " + evSent + ", fallos " + evFails +
+                (if (evLastErr.isEmpty()) "" else ", " + evLastErr) + ")" else "")
     }
 
     override fun destroy() {

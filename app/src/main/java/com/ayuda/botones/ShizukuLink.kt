@@ -17,6 +17,10 @@ object ShizukuLink {
     @Volatile
     var info: String = ""
 
+    // El motor nativo (evdev) pudo abrir la pantalla táctil para escribir
+    @Volatile
+    var evOk = false
+
     var onChange: (() -> Unit)? = null
 
     private var started = false
@@ -35,7 +39,15 @@ object ShizukuLink {
                     "sin datos"
                 }
                 failNoted = false
-                if (info.contains("via FALLO")) {
+                evOk = info.contains("evdev OK")
+                try {
+                    val rep = s.evReport()
+                    if (rep.isNotEmpty()) {
+                        for (ln in rep.split("\n")) FireService.note(ln)
+                    }
+                } catch (_: Throwable) {
+                }
+                if (info.contains("via FALLO") && !evOk) {
                     // El servicio arrancó pero este Android no dejó inyectar toques: se sigue con accesibilidad
                     service = null
                     FireService.note("shizuku: este Android no dejó inyectar toques (" + info + "); uso accesibilidad")
@@ -174,6 +186,14 @@ object ShizukuLink {
     fun setTarget(x: Float, y: Float) {
         try {
             service?.setTarget(x, y)
+        } catch (t: Throwable) {
+            fail(t)
+        }
+    }
+
+    fun evConfig(rot: Int, w: Int, h: Int) {
+        try {
+            service?.evConfig(rot, w, h)
         } catch (t: Throwable) {
             fail(t)
         }

@@ -108,7 +108,7 @@ class FireService : AccessibilityService() {
         if (held && shz && holdMode) {
             lastMoveSent = SystemClock.uptimeMillis()
             lastDispatchAt = lastMoveSent
-            ShizukuLink.touch(MotionEvent.ACTION_MOVE, tx, ty, devIds[shzDev])
+            ShizukuLink.touch(MotionEvent.ACTION_MOVE, tx, ty, shzId())
         }
     }
     private val pingRunnable = object : Runnable {
@@ -164,6 +164,9 @@ class FireService : AccessibilityService() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    // Identidad del dedo virtual de Shizuku: -2 = toque nativo (evdev); si no, una de las 3 identidades que se prueban
+    private fun shzId(): Int = if (lastEngine == 2) -2 else devIds[shzDev]
 
     private class Pad(c: Context, fc: Int, private val cone: Boolean) : View(c) {
         private val baseA = Color.alpha(fc)
@@ -489,7 +492,15 @@ class FireService : AccessibilityService() {
                 val now = SystemClock.uptimeMillis()
                 if (cancel && held && now - lastDispatchAt < 100) {
                     // El sistema cortó el dedo real justo después de mandar un toque virtual
-                    if (shz) {
+                    if (shz && lastEngine == 2) {
+                        shzCuts++
+                        note("verde CANCEL [toque nativo]: el sistema cortó tu dedo")
+                        if (shzCuts >= 2) {
+                            shzCuts = 0
+                            verdict = 2
+                            note("toque nativo: este teléfono también corta tu dedo con este método")
+                        }
+                    } else if (shz) {
                         shzCuts++
                         note("verde CANCEL [shizuku, identidad " + devIds[shzDev] + "]: el sistema cortó tu dedo")
                         if (shzCuts >= 2) {
@@ -880,18 +891,27 @@ class FireService : AccessibilityService() {
             shzCycles = 0
             verdict = 0
         }
-        shz = engine == 1 && ShizukuLink.ready()
-        if (engine == 1 && !shz) {
+        shz = engine >= 1 && ShizukuLink.ready() && (engine == 1 || ShizukuLink.evOk)
+        if (shz && engine == 2) {
+            // El motor nativo necesita saber cómo está girada la pantalla para convertir las coordenadas
+            @Suppress("DEPRECATION")
+            val rot = wm.defaultDisplay.rotation
+            ShizukuLink.evConfig(rot, scrW, scrH)
+        }
+        if (engine >= 1 && !shz) {
             ShizukuLink.tryBind(this)
-            note("shizuku: todavía no está listo, en este toque uso accesibilidad")
+            note(if (engine == 2 && ShizukuLink.ready())
+                "toque nativo: no está disponible en este teléfono (mira las líneas evdev del registro), en este toque uso accesibilidad"
+            else
+                "shizuku: todavía no está listo, en este toque uso accesibilidad")
         }
         note("verde DOWN modo=" + (if (holdMode) "mantener" else "toques") +
-            (if (shz) " [shizuku, identidad " + devIds[shzDev] + "]" else "") +
+            (if (shz) (if (lastEngine == 2) " [toque nativo]" else " [shizuku, identidad " + devIds[shzDev] + "]") else "") +
             " en " + sx.toInt() + "," + sy.toInt())
         if (shz) {
             lastDispatchAt = SystemClock.uptimeMillis()
-            if (holdMode) ShizukuLink.touch(MotionEvent.ACTION_DOWN, sx, sy, devIds[shzDev])
-            else ShizukuLink.taps(true, sx, sy, 1000 / clicksPerSecond, devIds[shzDev])
+            if (holdMode) ShizukuLink.touch(MotionEvent.ACTION_DOWN, sx, sy, shzId())
+            else ShizukuLink.taps(true, sx, sy, 1000 / clicksPerSecond, shzId())
             handler.removeCallbacks(pingRunnable)
             handler.postDelayed(pingRunnable, 400L)
         } else if (holdMode) {
@@ -915,7 +935,7 @@ class FireService : AccessibilityService() {
                     shzMovePending = false
                     lastMoveSent = now
                     lastDispatchAt = now
-                    ShizukuLink.touch(MotionEvent.ACTION_MOVE, tx, ty, devIds[shzDev])
+                    ShizukuLink.touch(MotionEvent.ACTION_MOVE, tx, ty, shzId())
                 } else if (!shzMovePending) {
                     shzMovePending = true
                     handler.postDelayed(shzMoveRunnable, wait)
@@ -1037,9 +1057,9 @@ class FireService : AccessibilityService() {
         handler.removeCallbacks(shzMoveRunnable)
         shzMovePending = false
         if (holdMode) {
-            ShizukuLink.touch(MotionEvent.ACTION_UP, tx, ty, devIds[shzDev])
+            ShizukuLink.touch(MotionEvent.ACTION_UP, tx, ty, shzId())
         } else {
-            ShizukuLink.taps(false, tx, ty, 10, devIds[shzDev])
+            ShizukuLink.taps(false, tx, ty, 10, shzId())
         }
         // Las primeras veces, anota cuantos eventos mando el servicio y si hubo errores
         if (shzInfoCount < 8) {

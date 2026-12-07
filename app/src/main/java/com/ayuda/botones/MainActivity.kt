@@ -55,7 +55,7 @@ class MainActivity : Activity() {
                 "Es una limitación de este teléfono, no de tu configuración: el joystick puede soltarse solo."
             else -> "Compatibilidad: sin datos todavía. Mantén presionado el círculo verde unos segundos y vuelve aquí."
         }
-        val shz = if (engine == 1) "\n" + shizukuText() else ""
+        val shz = if (engine >= 1) "\n" + shizukuText() else ""
         return svc + "\n" + comp + shz + "\n" + deviceLine()
     }
 
@@ -69,10 +69,12 @@ class MainActivity : Activity() {
                 "Modo actual: TOQUES SEGUIDOS (100 por segundo). Toca para cambiar a mantener presionado."
 
         fun engineText(): String =
-            if (prefs.getInt("engine", 0) == 1)
-                "Motor: SHIZUKU (avanzado, experimental). Toca para volver a ACCESIBILIDAD."
-            else
-                "Motor: ACCESIBILIDAD (normal). Toca para probar el modo avanzado con SHIZUKU."
+            when (prefs.getInt("engine", 0)) {
+                1 -> "Motor: SHIZUKU (avanzado, experimental). Toca para probar el TOQUE NATIVO."
+                2 -> "Motor: TOQUE NATIVO (Shizuku + pantalla táctil, experimental; para teléfonos que cortan tu dedo). " +
+                    "Toca para volver a ACCESIBILIDAD."
+                else -> "Motor: ACCESIBILIDAD (normal). Toca para probar el modo avanzado con SHIZUKU."
+            }
 
         fun sensTenths(): Int = prefs.getInt("sens", 10).coerceIn(10, 50)
 
@@ -148,10 +150,10 @@ class MainActivity : Activity() {
         l.addView(Button(this).apply {
             text = engineText()
             setOnClickListener {
-                val next = if (prefs.getInt("engine", 0) == 1) 0 else 1
+                val next = (prefs.getInt("engine", 0) + 1) % 3
                 prefs.edit().putInt("engine", next).apply()
                 FireService.verdict = 0
-                if (next == 1) {
+                if (next >= 1) {
                     ShizukuLink.init()
                     ShizukuLink.tryBind(this@MainActivity)
                 }
@@ -246,6 +248,10 @@ class MainActivity : Activity() {
                 "después de cada reinicio); 2) toca \"Dar permiso a Shizuku\"; 3) cambia el motor a SHIZUKU. " +
                 "Si tu teléfono corta tu dedo de todos modos, la app prueba otras identidades del dedo virtual " +
                 "y lo anota en el registro.\n\n" +
+                "TOQUE NATIVO (experimental, también con Shizuku): para teléfonos como algunos Sharp, donde el sistema " +
+                "corta tu dedo con cualquier toque que venga de otro dispositivo. Aquí el dedo virtual se escribe directo " +
+                "en la pantalla táctil, como si fuera otro dedo tuyo. Depende de que el teléfono lo permita: " +
+                "el registro dice \"evdev: puedo escribir...\" si se pudo. Se recomienda el modo MANTENER PRESIONADO.\n\n" +
                 "Para que el celular no cierre el servicio: en \"Permisos y batería de esta app\" pon la batería en " +
                 "\"Sin restricciones\"."
         })
@@ -257,7 +263,7 @@ class MainActivity : Activity() {
         try {
             ShizukuLink.init()
             ShizukuLink.onChange = { runOnUiThread { statusView.text = statusText() } }
-            if (getSharedPreferences("cfg", Context.MODE_PRIVATE).getInt("engine", 0) == 1) {
+            if (getSharedPreferences("cfg", Context.MODE_PRIVATE).getInt("engine", 0) >= 1) {
                 ShizukuLink.tryBind(this)
             }
         } catch (_: Throwable) {
