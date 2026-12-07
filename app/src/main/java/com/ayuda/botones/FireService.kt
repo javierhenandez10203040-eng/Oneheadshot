@@ -14,6 +14,20 @@ import android.util.DisplayMetrics
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 
+// Medidas del cono verde, todo en píxeles. La bolita blanca descansa en la punta de abajo y su camino sube hasta arriba.
+private fun coneBall(h: Float): Float = maxOf(h * 0.075f, 8f)
+private fun coneRho(h: Float): Float = coneBall(h) * 1.35f
+
+// Ancho de la ventana del cono según su alto y su apertura (grados a cada lado de la vertical)
+private fun coneWidth(h: Float, deg: Float): Int {
+    val len = h - 2f * coneRho(h)
+    return Math.ceil(2.0 * (len * Math.sin(Math.toRadians(deg.toDouble())) + coneRho(h))).toInt()
+}
+
+// Alto máximo del cono para que no se salga de la pantalla ni a lo ancho ni a lo alto
+private fun coneMaxH(sw: Int, sh: Int, deg: Float): Int =
+    minOf(sh, (sw / (1.595 * Math.sin(Math.toRadians(deg.toDouble())) + 0.2025)).toInt())
+
 class FireService : AccessibilityService() {
 
     companion object {
@@ -35,9 +49,8 @@ class FireService : AccessibilityService() {
     private val burstClicks = 10        // modo toques: toques que se mandan juntos en cada ráfaga
     private val tapMs = 5L              // modo toques: duración de cada toque en milisegundos
     private val dur = 40L               // modo mantener: duración de cada tramo del dedo virtual
-    private val upSensitivity = 3.0f    // sensibilidad de la bolita blanca (mayor = llega al máximo con menos recorrido)
-    private val wedgeDeg = 75f          // la bolita solo se mueve hacia arriba y hasta 75° a cada lado de la vertical
-    private val deadZone = 0.12f        // temblor del dedo que se ignora (12% del radio del verde)
+    private val deadDp = 12f            // temblor del dedo que se ignora (dp, con sensibilidad x1)
+    private val fullDp = 33f            // recorrido del dedo que lleva la bolita al final de su camino (dp, con sensibilidad x1)
     // ========================================================================================
 
     // Elementos: 0 = rojo (disparo), 1 = verde (joystick con bolita), 2 = botón EDIT
@@ -47,6 +60,7 @@ class FireService : AccessibilityService() {
     private val slaveIdx = 0
     private val masterIdx = 1
     private val gearIdx = 2
+    private val sensIdx = 9   // número que usan los botones naranjas de sensibilidad (no es un círculo)
 
     private lateinit var wm: WindowManager
     private val handler = Handler(Looper.getMainLooper())
@@ -57,6 +71,10 @@ class FireService : AccessibilityService() {
     private var scrH = 0
     private var pre = "P"
     private var editing = false
+
+    // Sensibilidad (x1 a x5) y apertura del cono (grados a cada lado de la vertical); se leen de los ajustes
+    private var sensK = 1f
+    private var coneDeg = 15f
 
     // Dedo virtual
     private var sx = 0f
@@ -132,18 +150,22 @@ class FireService : AccessibilityService() {
     // Botones de menos y más (2 por círculo: posición i*2 = menos, i*2+1 = más)
     private val ctrls = ArrayList<Btn>()
     private val ctrlLps = ArrayList<WindowManager.LayoutParams>()
+
+    // Bolitas amarillas para mover cada control (una por círculo, pegada a la esquina de su recuadro)
+    private val handles = ArrayList<MoveBall>()
+    private val handleLps = ArrayList<WindowManager.LayoutParams>()
     private var repeatIdx = 0
     private var repeatDelta = 0
     private val repeater = object : Runnable {
         override fun run() {
-            resizePad(repeatIdx, repeatDelta)
+            stepCtrl(repeatIdx, repeatDelta)
             handler.postDelayed(this, 110)
         }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private class Pad(c: Context, fc: Int) : View(c) {
+    private class Pad(c: Context, fc: Int, private val cone: Boolean) : View(c) {
         private val baseA = Color.alpha(fc)
         private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fc }
         private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -156,34 +178,115 @@ class FireService : AccessibilityService() {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
         }
+        // Recuadro punteado: es la zona que ocupa el control y donde recibe toques (solo se ve al editar)
+        private val boxP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 255, 214, 0)
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            pathEffect = DashPathEffect(floatArrayOf(16f, 10f), 0f)
+        }
+        private val coneP = Path()
+        private var coneW = -1
+        private var coneH = -1
+        private var coneD = -1f
         var label = ""
+        var label2 = ""
         var showBall = false
         var edit = false
         var active = false
         var ox = 0f
         var oy = 0f
+        var deg = 15f
 
         override fun onDraw(cv: Canvas) {
+            fillP.alpha = if (active) minOf(255, baseA + 100) else baseA
+            if (cone) drawCone(cv) else drawRound(cv)
+            if (edit) cv.drawRect(2f, 2f, width - 2f, height - 2f, boxP)
+        }
+
+        private fun labels(cv: Canvas, cx: Float, cy: Float, size: Float) {
+            if (label.isNotEmpty()) {
+                txtP.textSize = size
+                cv.drawText(label, cx, cy + size / 3f, txtP)
+            }
+            if (label2.isNotEmpty()) {
+                txtP.textSize = size * 0.8f
+                cv.drawText(label2, cx, cy + size * 1.5f, txtP)
+            }
+        }
+
+        private fun drawRound(cv: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
             val r = minOf(width, height) / 2f - 3f
-            fillP.alpha = if (active) minOf(255, baseA + 100) else baseA
             cv.drawCircle(cx, cy, r, fillP)
             cv.drawCircle(cx, cy, r, ringP)
+            labels(cv, cx, cy, r * 0.35f)
+        }
+
+        private fun drawCone(cv: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (coneW != width || coneH != height || coneD != deg) buildCone()
+            cv.drawPath(coneP, fillP)
+            cv.drawPath(coneP, ringP)
             if (showBall && !edit) {
-                // La bolita blanca descansa en la parte de arriba y se mueve hacia arriba y hacia los lados de arriba
-                cv.drawCircle(cx + ox * r * 0.3f, cy - r * 0.5f + oy * r * 0.3f, r * 0.2f, ballP)
+                // La bolita blanca descansa en la punta de abajo y sube por el cono (arriba y hacia los lados de arriba)
+                val len = h - 2f * coneRho(h)
+                cv.drawCircle(w / 2f + ox * len, h - coneRho(h) + oy * len, coneBall(h), ballP)
             }
-            if (label.isNotEmpty()) {
-                txtP.textSize = r * 0.35f
-                cv.drawText(label, cx, cy + txtP.textSize / 3f, txtP)
+            labels(cv, w / 2f, h * 0.42f, minOf(w * 0.16f, h * 0.08f))
+        }
+
+        // Contorno redondeado del cono: todos los puntos donde puede estar la bolita (un sector de círculo con la
+        // punta abajo) más un margen. Se calcula con la "función de soporte" del sector cada 3 grados.
+        private fun buildCone() {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val rho = coneRho(h)
+            val len = (h - 2f * rho).toDouble()
+            val px = w / 2.0
+            val py = h - rho.toDouble()
+            val a = Math.toRadians(deg.toDouble())
+            val rr = rho - 2.5f
+            coneP.reset()
+            var t = 0
+            while (t < 360) {
+                val th = Math.toRadians(t.toDouble())
+                val ux = Math.cos(th)
+                val uy = Math.sin(th)
+                var ps = th + Math.PI / 2.0
+                if (ps > Math.PI) ps -= 2.0 * Math.PI
+                var bestPhi = -a
+                var bestG = ux * Math.sin(-a) - uy * Math.cos(-a)
+                val g2 = ux * Math.sin(a) - uy * Math.cos(a)
+                if (g2 > bestG) {
+                    bestG = g2
+                    bestPhi = a
+                }
+                if (Math.abs(ps) <= a) {
+                    val g3 = ux * Math.sin(ps) - uy * Math.cos(ps)
+                    if (g3 > bestG) {
+                        bestG = g3
+                        bestPhi = ps
+                    }
+                }
+                val tt = if (bestG > 0.0) len else 0.0
+                val qx = (px + tt * Math.sin(bestPhi) + rr * ux).toFloat()
+                val qy = (py - tt * Math.cos(bestPhi) + rr * uy).toFloat()
+                if (t == 0) coneP.moveTo(qx, qy) else coneP.lineTo(qx, qy)
+                t += 3
             }
+            coneP.close()
+            coneW = width
+            coneH = height
+            coneD = deg
         }
     }
 
-    // Botón redondo con signo menos o más (se dibuja con líneas, no con texto)
-    private class Btn(c: Context, private val plus: Boolean) : View(c) {
-        private val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(230, 30, 30, 30) }
+    // Botón redondo con signo menos o más (se dibuja con líneas, no con texto); el naranja es el de la sensibilidad
+    private class Btn(c: Context, private val plus: Boolean, tint: Int) : View(c) {
+        private val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tint }
         private val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.STROKE
@@ -200,6 +303,28 @@ class FireService : AccessibilityService() {
             val a = r * 0.45f
             cv.drawLine(cx - a, cy, cx + a, cy, lineP)
             if (plus) cv.drawLine(cx, cy - a, cx, cy + a, lineP)
+        }
+    }
+
+    // Bolita amarilla para mover un control: va pegada a la esquina de su recuadro y se arrastra con el dedo
+    private class MoveBall(c: Context) : View(c) {
+        private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(240, 255, 214, 0) }
+        private val edgeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(255, 40, 40, 40)
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun onDraw(cv: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = minOf(width, height) / 2f - 3f
+            cv.drawCircle(cx, cy, r, fillP)
+            cv.drawCircle(cx, cy, r, edgeP)
+            val a = r * 0.5f
+            cv.drawLine(cx - a, cy, cx + a, cy, edgeP)
+            cv.drawLine(cx, cy - a, cx, cy + a, edgeP)
         }
     }
 
@@ -227,8 +352,8 @@ class FireService : AccessibilityService() {
         return lp
     }
 
-    private fun addPad(v: Pad, size: Int, x: Int, y: Int, touch: Boolean) {
-        val lp = newParams(size, size, touch)
+    private fun addPad(v: Pad, pw: Int, ph: Int, x: Int, y: Int, touch: Boolean) {
+        val lp = newParams(pw, ph, touch)
         lp.x = x
         lp.y = y
         wm.addView(v, lp)
@@ -264,6 +389,7 @@ class FireService : AccessibilityService() {
         scrW = w
         scrH = h
         pre = if (w > h) "L" else "P"
+        coneDeg = prefs.getInt("cone", 15).toFloat()
         val fills = intArrayOf(
             Color.argb(110, 255, 0, 0),
             Color.argb(90, 0, 200, 0),
@@ -272,12 +398,16 @@ class FireService : AccessibilityService() {
         for (i in 0..2) {
             val fx = prefs.getFloat(pre + i + "x", defFx[i])
             val fy = prefs.getFloat(pre + i + "y", defFy[i])
-            val size = dp(prefs.getInt(pre + i + "s", defSz[i]))
-            val pad = Pad(this, fills[i])
+            // El tamaño guardado es el alto; el verde es un cono y su ancho sale del alto y de la apertura
+            var ph = dp(prefs.getInt(pre + i + "s", defSz[i]))
+            if (i == masterIdx) ph = ph.coerceIn(dp(60), maxOf(dp(60), coneMaxH(w, h, coneDeg)))
+            val pw = if (i == masterIdx) coneWidth(ph.toFloat(), coneDeg) else ph
+            val pad = Pad(this, fills[i], i == masterIdx)
+            pad.deg = coneDeg
             pad.showBall = (i == masterIdx)
             pad.label = if (i == gearIdx) "EDIT" else ""
             pad.setOnTouchListener { _, e -> onPadTouch(i, e); true }
-            addPad(pad, size, (w * fx - size / 2f).toInt(), (h * fy - size / 2f).toInt(), i != slaveIdx)
+            addPad(pad, pw, ph, (w * fx - pw / 2f).toInt(), (h * fy - ph / 2f).toInt(), i != slaveIdx)
         }
         editing = false
     }
@@ -306,11 +436,27 @@ class FireService : AccessibilityService() {
         handler.postDelayed({ buildViews() }, 200)
     }
 
-    // Lo llama el botón "Restablecer" de la app
+    // Lo llama el botón "Restablecer" de la app: solo borra posiciones y tamaños (el modo, el motor,
+    // la sensibilidad y la apertura del cono se quedan como estaban)
     fun resetLayout() {
         handler.post {
-            val savedMode = prefs.getInt("mode", 0)
-            prefs.edit().clear().putInt("mode", savedMode).apply()
+            val ed = prefs.edit()
+            for (p in arrayOf("P", "L")) {
+                for (i in 0..2) {
+                    ed.remove(p + i + "x")
+                    ed.remove(p + i + "y")
+                    ed.remove(p + i + "s")
+                }
+            }
+            ed.apply()
+            resetTouch()
+            buildViews()
+        }
+    }
+
+    // Lo llama la app cuando cambia algo que se ve (por ejemplo la apertura del cono)
+    fun reload() {
+        handler.post {
             resetTouch()
             buildViews()
         }
@@ -372,23 +518,37 @@ class FireService : AccessibilityService() {
         }
     }
 
-    // Convierte el movimiento del dedo en la salida de la bolita: solo hacia arriba y hacia los lados de arriba
+    // Convierte el movimiento del dedo en la salida de la bolita dentro del cono: solo hacia arriba y hacia los lados
+    // de arriba. El punto donde pusiste el dedo es el centro. La sensibilidad (x1 a x5) divide el recorrido del dedo
+    // que hace falta: con x1 es la de siempre, con x5 la bolita llega al final con una quinta parte del movimiento.
     private fun steer(e: MotionEvent) {
         if (pads.size < 3) return
-        val r = pads[masterIdx].width / 2f
-        val nx = (e.rawX - gcx) / r
-        val ny = minOf((e.rawY - gcy) / r, 0f)   // lo que va hacia abajo se ignora
-        val raw = Math.hypot(nx.toDouble(), ny.toDouble()).toFloat()
+        val d = resources.displayMetrics.density
+        val dead = deadDp * d / sensK
+        val full = fullDp * d / sensK
+        val dx = e.rawX - gcx
+        val up = maxOf(gcy - e.rawY, 0f)   // lo que va hacia abajo se ignora
+        val dist = Math.hypot(dx.toDouble(), up.toDouble()).toFloat()
         var ox = 0f
         var oy = 0f
-        if (raw >= deadZone) {
-            var phi = Math.atan2(Math.abs(nx).toDouble(), (-ny).toDouble())   // 0 = justo hacia arriba
-            val maxPhi = Math.toRadians(wedgeDeg.toDouble())
-            if (phi > maxPhi) phi = maxPhi
-            val mag = minOf(raw * upSensitivity, 1f)
-            val sgn = if (nx < 0f) -1f else 1f
-            ox = sgn * Math.sin(phi).toFloat() * mag
-            oy = -Math.cos(phi).toFloat() * mag
+        if (dist >= dead) {
+            val x = dx / full
+            val y = up / full
+            val a = Math.toRadians(coneDeg.toDouble())
+            val phi = Math.atan2(Math.abs(x).toDouble(), y.toDouble())   // 0 = justo hacia arriba
+            if (phi <= a) {
+                // Dentro del cono: la bolita sigue al dedo, con tope al final de su camino
+                val m = Math.hypot(x.toDouble(), y.toDouble()).toFloat()
+                val f = if (m > 1f) 1f / m else 1f
+                ox = x * f
+                oy = -y * f
+            } else {
+                // Fuera del cono: la bolita resbala por el borde más cercano (así un movimiento de lado casi no la sube)
+                val sgn = if (dx < 0f) -1f else 1f
+                val t = minOf(maxOf((Math.abs(x) * Math.sin(a) + y * Math.cos(a)).toFloat(), 0f), 1f)
+                ox = sgn * Math.sin(a).toFloat() * t
+                oy = -Math.cos(a).toFloat() * t
+            }
         }
         showPress(ox, oy, true)
         move(sx + ox * reach, sy + oy * reach)
@@ -450,7 +610,14 @@ class FireService : AccessibilityService() {
         try { wm.updateViewLayout(pads[slaveIdx], lp) } catch (_: Exception) {}
     }
 
-    // ===== Modo edición: arrastra un círculo para moverlo; el tamaño se cambia con sus botones - y + =====
+    // ===== Modo edición: cada control muestra su recuadro punteado (lo que ocupa y donde recibe toques) y una bolita
+    // amarilla pegada a la esquina de arriba a la izquierda: se arrastra esa bolita para mover el control, así el dedo
+    // no lo tapa. El tamaño se cambia con los botones - y +; el verde tiene además dos botones naranjas de sensibilidad =====
+    private fun sensText(): String {
+        val t = prefs.getInt("sens", 10).coerceIn(10, 50)
+        return "" + t / 10 + "." + t % 10
+    }
+
     private fun setEdit(on: Boolean) {
         if (pads.size < 3) return
         resetTouch()
@@ -472,6 +639,7 @@ class FireService : AccessibilityService() {
                 on -> "JOYSTICK"
                 else -> ""
             }
+            pad.label2 = if (on && i == masterIdx) "SENS ×" + sensText() else ""
             pad.invalidate()
             try { wm.updateViewLayout(pad, lp) } catch (_: Exception) {}
         }
@@ -481,9 +649,12 @@ class FireService : AccessibilityService() {
     private fun addCtrls() {
         removeCtrls()
         val b = dp(40)
+        val dark = Color.argb(230, 30, 30, 30)
+        val orange = Color.argb(240, 230, 110, 0)
+        // Tamaño: 2 botones por círculo (posición i*2 = menos, i*2+1 = más)
         for (i in 0..2) {
             for (k in 0..1) {
-                val v = Btn(this, k == 1)
+                val v = Btn(this, k == 1, dark)
                 val delta = if (k == 1) 1 else -1
                 v.setOnTouchListener { _, e -> onCtrlTouch(i, delta, e); true }
                 val lp = newParams(b, b, true)
@@ -491,6 +662,26 @@ class FireService : AccessibilityService() {
                 ctrls.add(v)
                 ctrlLps.add(lp)
             }
+        }
+        // Sensibilidad del verde: posiciones 6 (menos) y 7 (más)
+        for (k in 0..1) {
+            val v = Btn(this, k == 1, orange)
+            val delta = if (k == 1) 1 else -1
+            v.setOnTouchListener { _, e -> onCtrlTouch(sensIdx, delta, e); true }
+            val lp = newParams(b, b, true)
+            wm.addView(v, lp)
+            ctrls.add(v)
+            ctrlLps.add(lp)
+        }
+        // Las bolitas para mover se agregan al final para quedar por encima de los demás botones
+        val hs = dp(44)
+        for (i in 0..2) {
+            val v = MoveBall(this)
+            v.setOnTouchListener { _, e -> onMoveTouch(i, e); true }
+            val lp = newParams(hs, hs, true)
+            wm.addView(v, lp)
+            handles.add(v)
+            handleLps.add(lp)
         }
         for (i in 0..2) placeCtrls(i)
     }
@@ -500,15 +691,20 @@ class FireService : AccessibilityService() {
         ctrls.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
         ctrls.clear()
         ctrlLps.clear()
+        handles.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
+        handles.clear()
+        handleLps.clear()
     }
 
-    // Pone los dos botones (menos y más) debajo del círculo, o arriba si no hay espacio
+    // Pone los botones debajo del círculo (o arriba si no hay espacio) y la bolita de mover en la esquina de arriba
+    // a la izquierda de su recuadro
     private fun placeCtrls(i: Int) {
-        if (ctrls.size < 6 || i >= lps.size) return
+        if (ctrls.size < 8 || handles.size < 3 || i >= lps.size) return
         val lp = lps[i]
         val b = dp(40)
         val gap = dp(8)
-        val total = b * 2 + gap
+        val n = if (i == masterIdx) 4 else 2
+        val total = b * n + gap * (n - 1) + (if (n == 4) gap else 0)
         var x = lp.x + lp.width / 2 - total / 2
         var y = lp.y + lp.height + dp(6)
         if (y + b > scrH) y = lp.y - dp(6) - b
@@ -520,23 +716,57 @@ class FireService : AccessibilityService() {
             c.y = y
             try { wm.updateViewLayout(ctrls[i * 2 + k], c) } catch (_: Exception) {}
         }
+        if (i == masterIdx) {
+            for (k in 0..1) {
+                val c = ctrlLps[6 + k]
+                c.x = x + 2 * (b + gap) + gap + k * (b + gap)
+                c.y = y
+                try { wm.updateViewLayout(ctrls[6 + k], c) } catch (_: Exception) {}
+            }
+        }
+        val hl = handleLps[i]
+        val hs = hl.width
+        hl.x = (lp.x - hs * 3 / 4).coerceIn(0, maxOf(0, scrW - hs))
+        hl.y = (lp.y - hs * 3 / 4).coerceIn(0, maxOf(0, scrH - hs))
+        try { wm.updateViewLayout(handles[i], hl) } catch (_: Exception) {}
     }
 
-    // Cambia el tamaño del círculo i sin mover su centro (pasos de 10 dp, o de 4 dp si ya es chico)
+    // Cambia el tamaño del círculo i sin mover su centro (pasos de 10 dp, o de 4 dp si ya es chico).
+    // En el verde (cono) el tamaño es el alto y el ancho sale del alto y de la apertura.
     private fun resizePad(i: Int, delta: Int) {
         if (i >= lps.size || i >= pads.size) return
         val lp = lps[i]
         val cx = lp.x + lp.width / 2f
         val cy = lp.y + lp.height / 2f
-        val step = if (lp.width <= dp(40)) dp(4) else dp(10)
-        val minSize = if (i == slaveIdx) dp(10) else dp(30)
-        val ns = (lp.width + delta * step).coerceIn(minSize, minOf(scrW, scrH))
-        lp.width = ns
+        val step = if (lp.height <= dp(40)) dp(4) else dp(10)
+        val minSize = when (i) {
+            slaveIdx -> dp(10)
+            masterIdx -> dp(60)
+            else -> dp(30)
+        }
+        val maxSize = if (i == masterIdx) maxOf(dp(60), coneMaxH(scrW, scrH, coneDeg)) else minOf(scrW, scrH)
+        val ns = (lp.height + delta * step).coerceIn(minSize, maxSize)
         lp.height = ns
-        lp.x = (cx - ns / 2f).toInt()
+        lp.width = if (i == masterIdx) coneWidth(ns.toFloat(), coneDeg) else ns
+        lp.x = (cx - lp.width / 2f).toInt()
         lp.y = (cy - ns / 2f).toInt()
         try { wm.updateViewLayout(pads[i], lp) } catch (_: Exception) {}
         placeCtrls(i)
+    }
+
+    // Sensibilidad del verde: de x1.0 (la de siempre) a x5.0, de medio en medio
+    private fun changeSens(delta: Int) {
+        val t = (prefs.getInt("sens", 10) + delta * 5).coerceIn(10, 50)
+        prefs.edit().putInt("sens", t).apply()
+        sensK = t / 10f
+        if (pads.size >= 3) {
+            pads[masterIdx].label2 = "SENS ×" + sensText()
+            pads[masterIdx].invalidate()
+        }
+    }
+
+    private fun stepCtrl(i: Int, delta: Int) {
+        if (i == sensIdx) changeSens(delta) else resizePad(i, delta)
     }
 
     private fun onCtrlTouch(i: Int, delta: Int, e: MotionEvent) {
@@ -544,7 +774,7 @@ class FireService : AccessibilityService() {
             MotionEvent.ACTION_DOWN -> {
                 repeatIdx = i
                 repeatDelta = delta
-                resizePad(i, delta)
+                stepCtrl(i, delta)
                 handler.removeCallbacks(repeater)
                 handler.postDelayed(repeater, 400)
             }
@@ -555,9 +785,10 @@ class FireService : AccessibilityService() {
         }
     }
 
-    private fun editTouch(i: Int, e: MotionEvent) {
+    // Arrastrar la bolita amarilla mueve el control completo: el dedo queda en la esquina y el control se ve entero
+    private fun onMoveTouch(i: Int, e: MotionEvent) {
+        if (i >= lps.size || i >= pads.size) return
         val lp = lps[i]
-        val pad = pads[i]
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 sRawX = e.rawX
@@ -566,19 +797,26 @@ class FireService : AccessibilityService() {
                 sY = lp.y
             }
             MotionEvent.ACTION_MOVE -> {
-                val half = lp.width / 2
-                lp.x = (sX + (e.rawX - sRawX)).toInt().coerceIn(-half, scrW - half)
-                lp.y = (sY + (e.rawY - sRawY)).toInt().coerceIn(-half, scrH - half)
-                try { wm.updateViewLayout(pad, lp) } catch (_: Exception) {}
+                lp.x = (sX + (e.rawX - sRawX)).toInt().coerceIn(-lp.width / 2, scrW - lp.width / 2)
+                lp.y = (sY + (e.rawY - sRawY)).toInt().coerceIn(-lp.height / 2, scrH - lp.height / 2)
+                try { wm.updateViewLayout(pads[i], lp) } catch (_: Exception) {}
                 placeCtrls(i)
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> savePad(i)
+        }
+    }
+
+    // En edición el cuerpo del círculo ya no se arrastra; solo el botón OK (el de EDIT) cierra la edición con un toque
+    private fun editTouch(i: Int, e: MotionEvent) {
+        if (i != gearIdx) return
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                sRawX = e.rawX
+                sRawY = e.rawY
+            }
+            MotionEvent.ACTION_UP -> {
                 val moved = Math.hypot((e.rawX - sRawX).toDouble(), (e.rawY - sRawY).toDouble())
-                if (i == gearIdx && moved < dp(8)) {
-                    setEdit(false)
-                    return
-                }
-                savePad(i)
+                if (moved < dp(12)) setEdit(false)
             }
         }
     }
@@ -591,7 +829,7 @@ class FireService : AccessibilityService() {
         prefs.edit()
             .putFloat(pre + i + "x", cx / scrW)
             .putFloat(pre + i + "y", cy / scrH)
-            .putInt(pre + i + "s", Math.round(lp.width / d))
+            .putInt(pre + i + "s", Math.round(lp.height / d))
             .apply()
     }
 
@@ -599,6 +837,7 @@ class FireService : AccessibilityService() {
     private fun down() {
         gen++
         holdMode = prefs.getInt("mode", 0) == 1
+        sensK = prefs.getInt("sens", 10).coerceIn(10, 50) / 10f
         cancels = 0
         sentCount = 0
         // Posición REAL del círculo rojo en la pantalla (incluye el recorte de la cámara y las barras del sistema),

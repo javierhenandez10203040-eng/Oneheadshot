@@ -12,6 +12,7 @@ import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 
@@ -73,6 +74,18 @@ class MainActivity : Activity() {
             else
                 "Motor: ACCESIBILIDAD (normal). Toca para probar el modo avanzado con SHIZUKU."
 
+        fun sensTenths(): Int = prefs.getInt("sens", 10).coerceIn(10, 50)
+
+        fun sensText(): String =
+            "Sensibilidad al subir: ×" + (sensTenths() / 10) + "." + (sensTenths() % 10) +
+                " (×1 = la de siempre, ×5 = la máxima). Se aplica en el siguiente toque."
+
+        // La apertura se muestra a tu manera de contar: (75°, 90°, 75°) = los lados a 75° medidos desde la horizontal
+        fun coneText(): String {
+            val e = 90 - prefs.getInt("cone", 15)
+            return "Cono verde: (" + e + "°, 90°, " + e + "°). Toca para cambiar qué tan abierto es."
+        }
+
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 80, 40, 40) }
         statusView = TextView(this).apply {
             textSize = 14f
@@ -99,6 +112,37 @@ class MainActivity : Activity() {
             setOnClickListener {
                 prefs.edit().putInt("mode", if (prefs.getInt("mode", 0) == 1) 0 else 1).apply()
                 text = modeText()
+            }
+        })
+        val sensLabel = TextView(this).apply {
+            textSize = 14f
+            setPadding(0, 24, 0, 0)
+            text = sensText()
+        }
+        l.addView(sensLabel)
+        l.addView(SeekBar(this).apply {
+            max = 40
+            progress = sensTenths() - 10
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        prefs.edit().putInt("sens", 10 + p).apply()
+                        sensLabel.text = sensText()
+                    }
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+        l.addView(Button(this).apply {
+            text = coneText()
+            setOnClickListener {
+                val order = intArrayOf(15, 30, 45, 75)
+                val next = (order.indexOf(prefs.getInt("cone", 15)) + 1) % order.size
+                prefs.edit().putInt("cone", order[next]).apply()
+                text = coneText()
+                FireService.instance?.reload()
             }
         })
         l.addView(Button(this).apply {
@@ -175,16 +219,24 @@ class MainActivity : Activity() {
                 "\"Permisos y batería de esta app\", luego los tres puntos de arriba a la derecha y elige " +
                 "\"Permitir ajustes restringidos\"; después vuelve a activar el servicio.\n" +
                 "2. Toca el círculo gris que dice EDIT para entrar al modo edición.\n" +
-                "3. Arrastra un círculo para moverlo. Debajo de cada uno hay un botón - para hacerlo más pequeño " +
-                "y un botón + para hacerlo más grande (mantenlos presionados para cambiar más rápido).\n" +
+                "3. Cada control tiene un recuadro punteado amarillo (es la zona que ocupa y donde recibe los toques) " +
+                "y una bolita amarilla pegada a su esquina de arriba a la izquierda: arrastra esa bolita para moverlo, " +
+                "así tu dedo no lo tapa. Debajo de cada uno hay un botón - para hacerlo más pequeño " +
+                "y un botón + para hacerlo más grande (mantenlos presionados para cambiar más rápido). " +
+                "En el verde hay además dos botones naranjas para la sensibilidad.\n" +
                 "4. Pon el círculo rojo (DISPARO) sobre el botón de disparo del juego. " +
                 "No pongas el verde encima del rojo.\n" +
                 "5. Toca OK al terminar. Las posiciones se guardan solas, una para vertical y otra para horizontal.\n\n" +
-                "El círculo verde es un joystick con una bolita blanca en la parte de arriba. El punto donde pones el dedo " +
-                "es el centro: mueve el dedo hacia arriba o hacia los lados de arriba (hasta 75 grados a cada lado) " +
-                "y la bolita blanca se mueve igual. La bolita es la que manda: el círculo rojo la obedece, " +
+                "El verde es un cono con una bolita blanca en la punta de abajo. El punto donde pones el dedo " +
+                "es el centro: mueve el dedo hacia arriba o hacia los lados de arriba, dentro de la forma del cono, " +
+                "y la bolita blanca sube por su camino. La bolita es la que manda: el círculo rojo la obedece, " +
                 "se desplaza igual y el dedo virtual lo sigue. Lo que muevas hacia abajo se ignora. " +
                 "Al soltar, todo vuelve a su lugar. Mientras lo mantengas presionado, el rojo se presiona solo.\n\n" +
+                "SENSIBILIDAD: va de ×1 (la que ya tenías) a ×5. Con ×5 la bolita llega al final del cono " +
+                "moviendo el dedo una quinta parte. Se cambia con la barra de esta pantalla o con los botones " +
+                "naranjas del modo edición. APERTURA: el botón \"Cono verde\" cambia qué tan abierto es. " +
+                "(75°, 90°, 75°) es angosto: hacia arriba y un poco a los lados; (15°, 90°, 15°) es muy abierto, " +
+                "casi como el círculo de antes.\n\n" +
                 "Hay dos modos (el botón de modo los cambia): TOQUES SEGUIDOS (100 por segundo) o MANTENER PRESIONADO " +
                 "(un solo dedo virtual que se queda apretado en el rojo y se arrastra contigo). " +
                 "Si el sistema corta el toque, la app lo vuelve a poner sola.\n\n" +
