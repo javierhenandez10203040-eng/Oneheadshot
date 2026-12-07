@@ -56,6 +56,8 @@ class InputService : IInputService.Stub() {
     private var evW = 1080
     private var evH = 2400
     private var evSent = 0
+    private var evLastRx = 0
+    private var evLastRy = 0
     private var evFails = 0
     private var evLastErr = ""
     private val evLines = ArrayList<String>()
@@ -280,7 +282,7 @@ class InputService : IInputService.Stub() {
             return
         }
         evDev = pick
-        evSlot = pick.slotMax
+        evSlot = minOf(pick.slotMax, 9)
         val desc = pick.path + " \"" + pick.name + "\" x " + pick.minX + ".." + pick.maxX + " y " + pick.minY + ".." + pick.maxY +
             " huecos 0.." + pick.slotMax + " id max " + pick.trMax + " mayor " + pick.major + " presion " + pick.press
         try {
@@ -408,6 +410,8 @@ class InputService : IInputService.Stub() {
         if (evOut == null) return
         if (action == MotionEvent.ACTION_DOWN) {
             val c = evRaw(x, y)
+            evLastRx = c[0]
+            evLastRy = c[1]
             val span = minOf(50, maxOf(1, d.trMax))
             val tid = maxOf(0, d.trMax - (evTid++ % span))
             evIsDown = true
@@ -556,7 +560,9 @@ class InputService : IInputService.Stub() {
             (if (lastErr.isEmpty()) "" else ", ultimo error " + lastErr) +
             ", " + evInfo +
             (if (evSent > 0 || evFails > 0) " (eventos " + evSent + ", fallos " + evFails +
-                (if (evLastErr.isEmpty()) "" else ", " + evLastErr) + ")" else "")
+                (if (evLastErr.isEmpty()) "" else ", " + evLastErr) +
+                ", ultimo punto del panel " + evLastRx + "," + evLastRy + " con rot " + evRot + " y pantalla " + evW + "x" + evH + ")"
+            else "")
     }
 
     override fun destroy() {
