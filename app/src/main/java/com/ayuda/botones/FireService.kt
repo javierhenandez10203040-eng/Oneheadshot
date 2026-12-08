@@ -340,8 +340,12 @@ class FireService : AccessibilityService() {
     }
 
     private fun newParams(w: Int, h: Int, touch: Boolean): WindowManager.LayoutParams {
+        // FLAG_SPLIT_TOUCH: sin esto, si un dedo ya toca otra ventana (o el primer dedo toca esta), los demás dedos
+        // no pueden repartirse entre ventanas: el dedo virtual nunca llegaría al juego y el control dejaría de
+        // recibir tu dedo mientras tocas el juego con el otro pulgar.
         var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
         if (!touch) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val lp = WindowManager.LayoutParams(w, h,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, f, PixelFormat.TRANSLUCENT)
@@ -636,7 +640,8 @@ class FireService : AccessibilityService() {
         for (i in 0..2) {
             val lp = lps[i]
             var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
             if (i == slaveIdx && !on) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             lp.flags = f
             val pad = pads[i]
