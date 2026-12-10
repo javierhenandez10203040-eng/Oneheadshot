@@ -8,7 +8,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.media.projection.MediaProjectionManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
@@ -20,7 +19,6 @@ import android.widget.Toast
 class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var logView: TextView
-    private lateinit var lensBtn: Button
 
     @Suppress("DEPRECATION")
     private fun versionText(): String {
@@ -84,20 +82,6 @@ class MainActivity : Activity() {
             "Sensibilidad del joystick verde: ×" + (sensTenths() / 10) + "." + (sensTenths() % 10) +
                 " (×1 = la de siempre, ×5 = la máxima). Se aplica en el siguiente toque."
 
-        fun lensOn(): Boolean = prefs.getInt("lens", 0) == 1 && LensCapture.projection != null
-
-        fun lensText(): String =
-            if (lensOn())
-                "Lupa: ENCENDIDA. Toca para apagarla."
-            else
-                "Lupa: APAGADA. Toca para encender (Android pedirá permiso para capturar la pantalla: " +
-                    "elige \"Una sola app\" y escoge el juego, que ya debe estar abierto)."
-
-        fun zoomTenths(): Int = prefs.getInt("lensZ", 40).coerceIn(20, 100)
-
-        fun zoomText(): String =
-            "Aumento de la lupa: ×" + (zoomTenths() / 10) + "." + (zoomTenths() % 10) + " (de ×2 a ×10)"
-
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 80, 40, 40) }
         statusView = TextView(this).apply {
             textSize = 14f
@@ -140,47 +124,6 @@ class MainActivity : Activity() {
                     if (fromUser) {
                         prefs.edit().putInt("sens", 10 + p).apply()
                         sensLabel.text = sensText()
-                    }
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        })
-        lensBtn = Button(this).apply {
-            text = lensText()
-            setOnClickListener {
-                if (lensOn()) {
-                    prefs.edit().putInt("lens", 0).apply()
-                    startService(Intent(this@MainActivity, CaptureService::class.java).putExtra("stop", true))
-                    FireService.instance?.lensRefresh()
-                    text = lensText()
-                } else {
-                    try {
-                        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                        startActivityForResult(mgr.createScreenCaptureIntent(), 77)
-                    } catch (t: Throwable) {
-                        Toast.makeText(this@MainActivity, "No pude pedir el permiso de captura", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
-        l.addView(lensBtn)
-        val zoomLabel = TextView(this).apply {
-            textSize = 14f
-            setPadding(0, 16, 0, 0)
-            text = zoomText()
-        }
-        l.addView(zoomLabel)
-        l.addView(SeekBar(this).apply {
-            max = 16
-            progress = (zoomTenths() - 20) / 5
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        prefs.edit().putInt("lensZ", 20 + p * 5).apply()
-                        zoomLabel.text = zoomText()
-                        FireService.instance?.lensRefresh()
                     }
                 }
 
@@ -266,8 +209,7 @@ class MainActivity : Activity() {
                 "y una bolita amarilla pegada a su esquina de arriba a la izquierda: arrastra esa bolita para moverlo, " +
                 "así tu dedo no lo tapa. Debajo de cada uno hay un botón - para hacerlo más pequeño " +
                 "y un botón + para hacerlo más grande (mantenlos presionados para cambiar más rápido). " +
-                "Si la lupa está encendida, también tiene sus botones - y + para el tamaño (la lupa siempre " +
-                "queda en el centro exacto de la pantalla).\n" +
+
                 "4. Pon el círculo rojo (DISPARO) sobre el botón de disparo del juego. " +
                 "No pongas el verde encima del rojo.\n" +
                 "5. Toca OK al terminar. Las posiciones se guardan solas, una para vertical y otra para horizontal.\n\n" +
@@ -278,11 +220,6 @@ class MainActivity : Activity() {
                 "presionado, el rojo se presiona solo.\n\n" +
                 "SENSIBILIDAD: va de ×1 a ×5. Con ×5 la bolita llega al borde moviendo el dedo una quinta parte. " +
                 "Se cambia con la barra de esta pantalla.\n\n" +
-                "LUPA (experimental): círculo pequeño al centro de la pantalla con el juego aumentado de ×2 a ×10. " +
-                "Para encenderla, abre primero el juego, vuelve aquí, toca \"Lupa\" y en la ventana de Android elige " +
-                "\"Una sola app\" y el juego (así la lupa no se captura a sí misma). Si eliges \"Toda la pantalla\" " +
-                "se verá borrosa y repetida. Algunos juegos bloquean la captura y se verá negra. Android pide el permiso " +
-                "cada vez que la enciendas.\n\n" +
                 "Hay dos modos (el botón de modo los cambia): TOQUES SEGUIDOS (100 por segundo) o MANTENER PRESIONADO " +
                 "(un solo dedo virtual que se queda apretado en el rojo y se arrastra contigo). " +
                 "Si el sistema corta el toque, la app lo vuelve a poner sola.\n\n" +
@@ -300,21 +237,6 @@ class MainActivity : Activity() {
                 "\"Sin restricciones\"."
         })
         setContentView(ScrollView(this).apply { addView(l) })
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
-        super.onActivityResult(req, res, data)
-        if (req != 77) return
-        val prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
-        if (res == RESULT_OK && data != null) {
-            prefs.edit().putInt("lens", 1).apply()
-            val i = Intent(this, CaptureService::class.java).putExtra("code", res).putExtra("data", data)
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-            lensBtn.text = "Lupa: ENCENDIDA. Toca para apagarla."
-        } else {
-            Toast.makeText(this, "Sin permiso de captura la lupa no se enciende", Toast.LENGTH_LONG).show()
-        }
     }
 
     override fun onResume() {

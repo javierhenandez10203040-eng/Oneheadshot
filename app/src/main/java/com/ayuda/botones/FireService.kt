@@ -5,7 +5,6 @@ import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.content.Context
 import android.content.res.Configuration
-import android.hardware.display.DisplayManager
 import android.graphics.*
 import android.os.Build
 import android.os.Handler
@@ -14,7 +13,6 @@ import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
-import android.widget.FrameLayout
 
 // Medidas del cono verde, todo en píxeles. La bolita blanca descansa en la punta de abajo y su camino sube hasta arriba.
 private fun coneBall(h: Float): Float = maxOf(h * 0.075f, 8f)
@@ -62,10 +60,6 @@ class FireService : AccessibilityService() {
     private val slaveIdx = 0
     private val masterIdx = 1
     private val gearIdx = 2
-    private val lensIdx = 9   // número que usan los botones - y + de la lupa (no es un círculo)
-    private var lensBox: LensBox? = null
-    private var lensTv: TextureView? = null
-    private var lensLp: WindowManager.LayoutParams? = null
 
     private lateinit var wm: WindowManager
     private val handler = Handler(Looper.getMainLooper())
@@ -230,10 +224,9 @@ class FireService : AccessibilityService() {
             cv.drawCircle(cx, cy, r, fillP)
             cv.drawCircle(cx, cy, r, ringP)
             if (showBall) {
-                // Como el botón de disparo del juego: aro exterior, aro interior y la bolita que sigue al dedo
-                cv.drawCircle(cx, cy, r * 0.62f, ringP)
+                // Un solo círculo; la bolita se mueve libre por todo su interior
                 if (!edit) {
-                    val br = r * 0.30f
+                    val br = r * 0.25f
                     val trav = r - br - 3f
                     cv.drawCircle(cx + ox * trav, cy + oy * trav, br, ballP)
                 }
@@ -298,37 +291,6 @@ class FireService : AccessibilityService() {
             coneW = width
             coneH = height
             coneD = deg
-        }
-    }
-
-    // Ventana redonda de la lupa: recorta el video de la pantalla en círculo y le pone aro y un puntito al centro
-    private class LensBox(c: Context) : FrameLayout(c) {
-        private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(235, 255, 255, 255)
-            style = Paint.Style.STROKE
-            strokeWidth = 4f
-        }
-        private val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(230, 255, 40, 40)
-            style = Paint.Style.FILL
-        }
-
-        init {
-            setBackgroundColor(Color.BLACK)
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(v: View, o: Outline) {
-                    o.setOval(0, 0, v.width, v.height)
-                }
-            }
-            clipToOutline = true
-        }
-
-        override fun dispatchDraw(cv: Canvas) {
-            super.dispatchDraw(cv)
-            val cx = width / 2f
-            val cy = height / 2f
-            cv.drawCircle(cx, cy, minOf(cx, cy) - 3f, ringP)
-            cv.drawCircle(cx, cy, 3f, dotP)
         }
     }
 
@@ -462,8 +424,6 @@ class FireService : AccessibilityService() {
             addPad(pad, pw, ph, (w * fx - pw / 2f).toInt(), (h * fy - ph / 2f).toInt(), i != slaveIdx)
         }
         editing = false
-        lensRemove()
-        lensApply()
     }
 
     override fun onServiceConnected() {
@@ -714,18 +674,8 @@ class FireService : AccessibilityService() {
                 ctrlLps.add(lp)
             }
         }
-        // Lupa: posiciones 6 (menos) y 7 (más); solo se ven si la lupa está encendida
-        for (k in 0..1) {
-            val v = Btn(this, k == 1, dark)
-            val delta = if (k == 1) 1 else -1
-            v.setOnTouchListener { _, e -> onCtrlTouch(lensIdx, delta, e); true }
-            val lp = newParams(b, b, true)
-            wm.addView(v, lp)
-            ctrls.add(v)
-            ctrlLps.add(lp)
-        }
         // Las bolitas para mover se agregan al final para quedar por encima de los demás botones
-        val hs = dp(44)
+        val hs = dp(11)
         for (i in 0..2) {
             val v = MoveBall(this)
             v.setOnTouchListener { _, e -> onMoveTouch(i, e); true }
@@ -735,7 +685,6 @@ class FireService : AccessibilityService() {
             handleLps.add(lp)
         }
         for (i in 0..2) placeCtrls(i)
-        placeLens()
     }
 
     private fun removeCtrls() {
@@ -751,7 +700,7 @@ class FireService : AccessibilityService() {
     // Pone los botones debajo del círculo (o arriba si no hay espacio) y la bolita de mover en la esquina de arriba
     // a la izquierda de su recuadro
     private fun placeCtrls(i: Int) {
-        if (ctrls.size < 8 || handles.size < 3 || i >= lps.size) return
+        if (ctrls.size < 6 || handles.size < 3 || i >= lps.size) return
         val lp = lps[i]
         val b = dp(40)
         val gap = dp(8)
@@ -797,17 +746,8 @@ class FireService : AccessibilityService() {
         placeCtrls(i)
     }
 
-    // Tamaño de la lupa (diámetro en dp)
-    private fun resizeLens(delta: Int) {
-        val cur = prefs.getInt("lensSize", 150)
-        val step = if (cur <= 100) 5 else 10
-        val max = (minOf(scrW, scrH) / resources.displayMetrics.density).toInt()
-        prefs.edit().putInt("lensSize", (cur + delta * step).coerceIn(60, max)).apply()
-        lensApply()
-    }
-
     private fun stepCtrl(i: Int, delta: Int) {
-        if (i == lensIdx) resizeLens(delta) else resizePad(i, delta)
+        resizePad(i, delta)
     }
 
     private fun onCtrlTouch(i: Int, delta: Int, e: MotionEvent) {
@@ -872,127 +812,6 @@ class FireService : AccessibilityService() {
             .putFloat(pre + i + "y", cy / scrH)
             .putInt(pre + i + "s", Math.round(lp.height / d))
             .apply()
-    }
-
-    // ===== Lupa =====
-    // Lo llama la app o el servicio de captura cuando cambia algo de la lupa
-    fun lensRefresh() {
-        handler.post { lensApply() }
-    }
-
-    private fun lensRemove() {
-        val b = lensBox ?: return
-        try { LensCapture.display?.surface = null } catch (_: Throwable) {}
-        try { wm.removeView(b) } catch (_: Exception) {}
-        lensBox = null
-        lensTv = null
-        lensLp = null
-    }
-
-    private fun lensAttach(st: SurfaceTexture) {
-        val mp = LensCapture.projection ?: return
-        try {
-            st.setDefaultBufferSize(scrW, scrH)
-            val sf = Surface(st)
-            val dpi = resources.displayMetrics.densityDpi
-            val vd = LensCapture.display
-            if (vd == null) {
-                LensCapture.display = mp.createVirtualDisplay("lupa", scrW, scrH, dpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, sf, null, null)
-                note("lupa: captura iniciada " + scrW + "x" + scrH)
-            } else {
-                vd.resize(scrW, scrH, dpi)
-                vd.surface = sf
-            }
-        } catch (t: Throwable) {
-            note("lupa: error de captura: " + t.javaClass.simpleName + " " + t.message)
-        }
-    }
-
-    // Pone, quita o ajusta la lupa: círculo al centro exacto de la pantalla con el video aumentado de 2x a 10x
-    private fun lensApply() {
-        if (!::wm.isInitialized || scrW == 0) return
-        val want = prefs.getInt("lens", 0) == 1 && LensCapture.projection != null
-        if (!want) {
-            lensRemove()
-            if (editing) placeLens()
-            return
-        }
-        val d = dp(prefs.getInt("lensSize", 150)).coerceIn(dp(60), maxOf(dp(60), minOf(scrW, scrH)))
-        val zoom = prefs.getInt("lensZ", 40).coerceIn(20, 100) / 10f
-        val box: LensBox
-        val tv: TextureView
-        val lp: WindowManager.LayoutParams
-        val oldBox = lensBox
-        val oldTv = lensTv
-        val oldLp = lensLp
-        if (oldBox == null || oldTv == null || oldLp == null) {
-            box = LensBox(this)
-            tv = TextureView(this)
-            tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                    lensAttach(st)
-                }
-
-                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
-                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
-                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-            }
-            box.addView(tv, FrameLayout.LayoutParams(scrW, scrH))
-            lp = newParams(d, d, false)
-            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-            lp.x = (scrW - d) / 2
-            lp.y = (scrH - d) / 2
-            try {
-                wm.addView(box, lp)
-            } catch (t: Throwable) {
-                note("lupa: no pude crear la ventana (" + t.javaClass.simpleName + ")")
-                return
-            }
-            lensBox = box
-            lensTv = tv
-            lensLp = lp
-        } else {
-            box = oldBox
-            tv = oldTv
-            lp = oldLp
-            lp.width = d
-            lp.height = d
-            lp.x = (scrW - d) / 2
-            lp.y = (scrH - d) / 2
-            try { wm.updateViewLayout(box, lp) } catch (_: Exception) {}
-        }
-        // El video es de la pantalla completa; se agranda desde su centro y ese centro queda en el de la lupa
-        tv.pivotX = scrW / 2f
-        tv.pivotY = scrH / 2f
-        tv.scaleX = zoom
-        tv.scaleY = zoom
-        tv.translationX = d / 2f - scrW / 2f
-        tv.translationY = d / 2f - scrH / 2f
-        box.invalidate()
-        if (editing) placeLens()
-    }
-
-    // Botones - y + del tamaño de la lupa, debajo de ella (solo si está encendida)
-    private fun placeLens() {
-        if (ctrls.size < 8) return
-        val on = lensBox != null
-        val b = dp(40)
-        val gap = dp(8)
-        val d = lensLp?.width ?: 0
-        val total = b * 2 + gap
-        var x = (scrW - total) / 2
-        var y = (scrH + d) / 2 + dp(6)
-        if (y + b > scrH) y = (scrH - d) / 2 - dp(6) - b
-        x = x.coerceIn(0, maxOf(0, scrW - total))
-        y = y.coerceIn(0, maxOf(0, scrH - b))
-        for (k in 0..1) {
-            val c = ctrlLps[6 + k]
-            c.x = x + k * (b + gap)
-            c.y = y
-            ctrls[6 + k].visibility = if (on) View.VISIBLE else View.GONE
-            try { wm.updateViewLayout(ctrls[6 + k], c) } catch (_: Exception) {}
-        }
     }
 
     // ===== Dedo virtual =====
@@ -1242,10 +1061,7 @@ class FireService : AccessibilityService() {
         instance = null
         releaseShz()
         handler.removeCallbacksAndMessages(null)
-        if (::wm.isInitialized) {
-            lensRemove()
-            clearViews()
-        }
+        if (::wm.isInitialized) clearViews()
         super.onDestroy()
     }
 }
