@@ -546,8 +546,12 @@ class FireService : AccessibilityService() {
     private fun steer(e: MotionEvent) {
         if (pads.size < 3) return
         val d = resources.displayMetrics.density
-        val dead = deadDp * d / sensK
-        val full = fullDp * d / sensK
+        // Bolita blanca: fija y lenta (el dedo recorre 4 veces más que con la sensibilidad de antes)
+        val dead = deadDp * d
+        val full = fullDp * d * 4f
+        // Círculo rojo: conserva la respuesta rápida de antes (×5)
+        val rdead = deadDp * d / 5f
+        val rfull = fullDp * d / 5f
         val dx = e.rawX - gcx
         val dy = e.rawY - gcy
         val dist = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
@@ -561,12 +565,20 @@ class FireService : AccessibilityService() {
             ox = dx / full * f
             oy = dy / full * f
         }
-        showPress(ox, oy, true)
-        move(sx + ox * reach, sy + oy * reach)
+        var rx = 0f
+        var ry = 0f
+        if (dist >= rdead) {
+            val m = dist / rfull
+            val f = if (m > 1f) 1f / m else 1f
+            rx = dx / rfull * f
+            ry = dy / rfull * f
+        }
+        showPress(ox, oy, true, rx, ry)
+        move(sx + rx * reach, sy + ry * reach)
     }
 
     // La bolita del verde se mueve, y el rojo se ilumina y se desplaza igual que ella
-    private fun showPress(ox: Float, oy: Float, on: Boolean) {
+    private fun showPress(ox: Float, oy: Float, on: Boolean, rx: Float = ox, ry: Float = oy) {
         if (pads.size < 3) return
         val m = pads[masterIdx]
         val s = pads[slaveIdx]
@@ -576,7 +588,7 @@ class FireService : AccessibilityService() {
         s.active = on
         m.invalidate()
         s.invalidate()
-        if (on) shiftRed(ox, oy) else restoreRed()
+        if (on) shiftRed(rx, ry) else restoreRed()
     }
 
     private fun applyRed() {
@@ -719,7 +731,7 @@ class FireService : AccessibilityService() {
         val hl = handleLps[i]
         val hs = hl.width
         hl.x = (lp.x - hs * 3 / 4).coerceIn(0, maxOf(0, scrW - hs))
-        hl.y = (lp.y - hs * 3 / 4).coerceIn(0, maxOf(0, scrH - hs))
+        hl.y = (lp.y + lp.height - hs / 4).coerceIn(0, maxOf(0, scrH - hs))
         try { wm.updateViewLayout(handles[i], hl) } catch (_: Exception) {}
     }
 
@@ -818,7 +830,6 @@ class FireService : AccessibilityService() {
     private fun down() {
         gen++
         holdMode = prefs.getInt("mode", 0) == 1
-        sensK = prefs.getInt("sens", 10).coerceIn(10, 50) / 10f
         cancels = 0
         sentCount = 0
         // Posición REAL del círculo rojo en la pantalla (incluye el recorte de la cámara y las barras del sistema),
