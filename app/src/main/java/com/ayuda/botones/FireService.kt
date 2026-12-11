@@ -228,7 +228,7 @@ class FireService : AccessibilityService() {
             if (showBall) {
                 // Un solo círculo; la bolita se mueve libre por todo su interior
                 if (!edit) {
-                    val br = r * 0.25f
+                    val br = r * 0.3375f
                     val trav = r - br - 3f
                     cv.drawCircle(cx + ox * trav, cy + oy * trav, br, ballP)
                 }
@@ -494,7 +494,7 @@ class FireService : AccessibilityService() {
             MotionEvent.ACTION_DOWN -> {
                 // Solo cuenta el toque que cae sobre la bolita blanca (está en el centro del círculo verde)
                 val pv = pads[masterIdx]
-                val br = (minOf(pv.width, pv.height) / 2f - 3f) * 0.25f
+                val br = (minOf(pv.width, pv.height) / 2f - 3f) * 0.3375f
                 val onBall = Math.hypot((e.x - pv.width / 2f).toDouble(), (e.y - pv.height / 2f).toDouble()) <= br * 1.3f
                 if (!onBall) {
                     touching = false
