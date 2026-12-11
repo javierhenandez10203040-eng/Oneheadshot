@@ -74,6 +74,7 @@ class FireService : AccessibilityService() {
     // Sensibilidad (x1 a x5) y apertura del cono (grados a cada lado de la vertical); se leen de los ajustes
     private var sensK = 1f
     private var firing = false
+    private var touching = false
     private var coneDeg = 15f
 
     // Dedo virtual
@@ -434,7 +435,7 @@ class FireService : AccessibilityService() {
             " (API " + Build.VERSION.SDK_INT + "), trazos maximos " + GestureDescription.getMaxStrokeCount())
         try {
             ShizukuLink.init()
-            if (prefs.getInt("engine", 0) == 1) ShizukuLink.tryBind(this)
+            ShizukuLink.tryBind(this)
         } catch (t: Throwable) {
             note("shizuku: no disponible (" + t.javaClass.simpleName + ")")
         }
@@ -491,15 +492,27 @@ class FireService : AccessibilityService() {
         if (i != masterIdx) return
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // Solo cuenta el toque que cae sobre la bolita blanca (está en el centro del círculo verde)
+                val pv = pads[masterIdx]
+                val br = (minOf(pv.width, pv.height) / 2f - 3f) * 0.25f
+                val onBall = Math.hypot((e.x - pv.width / 2f).toDouble(), (e.y - pv.height / 2f).toDouble()) <= br * 1.3f
+                if (!onBall) {
+                    touching = false
+                    return
+                }
+                touching = true
                 // El punto donde pones el dedo es el centro del joystick
                 gcx = e.rawX
                 gcy = e.rawY
                 pressAt = SystemClock.uptimeMillis()
                 down()
+                fireStart()
                 steer(e)
             }
-            MotionEvent.ACTION_MOVE -> steer(e)
+            MotionEvent.ACTION_MOVE -> if (touching) steer(e)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!touching) return
+                touching = false
                 val cancel = e.actionMasked == MotionEvent.ACTION_CANCEL
                 val now = SystemClock.uptimeMillis()
                 if (cancel && held && now - lastDispatchAt < 100) {
@@ -563,12 +576,17 @@ class FireService : AccessibilityService() {
             ox = dx / full * f
             oy = dy / full * f
         }
-        // El círculo rojo obedece a la bolita blanca: se desplaza lo mismo que ella
-        val rx = ox
-        val ry = oy
-        // El rojo dispara solo mientras la bolita blanca esté fuera del centro; al volver al centro suelta
-        if (!firing && dist >= dead) fireStart()
-        else if (firing && dist < dead * 0.6f) up()
+        // Círculo rojo: se desplaza con tu dedo según la sensibilidad de ×1 a ×5 (la de siempre)
+        val rdead = deadDp * d / sensK
+        val rfull = fullDp * d / sensK
+        var rx = 0f
+        var ry = 0f
+        if (dist >= rdead) {
+            val m = dist / rfull
+            val f = if (m > 1f) 1f / m else 1f
+            rx = dx / rfull * f
+            ry = dy / rfull * f
+        }
         showPress(ox, oy, true, rx, ry)
         move(sx + rx * reach, sy + ry * reach)
     }
@@ -825,7 +843,8 @@ class FireService : AccessibilityService() {
     // ===== Dedo virtual =====
     private fun down() {
         gen++
-        holdMode = prefs.getInt("mode", 0) == 1
+        holdMode = true
+        sensK = prefs.getInt("sens", 10).coerceIn(10, 50) / 10f
         cancels = 0
         sentCount = 0
         // Posición REAL del círculo rojo en la pantalla (incluye el recorte de la cámara y las barras del sistema),
@@ -871,7 +890,7 @@ class FireService : AccessibilityService() {
         stroke = null
         handler.removeCallbacks(burstRunnable)
         // ¿Este toque lo manda Shizuku o la accesibilidad?
-        val engine = prefs.getInt("engine", 0)
+        val engine = 1
         if (engine != lastEngine) {
             lastEngine = engine
             cuts = 0

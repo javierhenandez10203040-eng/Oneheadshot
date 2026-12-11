@@ -76,6 +76,13 @@ class MainActivity : Activity() {
                 else -> "Motor: ACCESIBILIDAD (normal). Toca para probar el modo avanzado con SHIZUKU."
             }
 
+        prefs.edit().putInt("engine", 1).putInt("mode", 1).apply()
+        fun sensTenths(): Int = prefs.getInt("sens", 10).coerceIn(10, 50)
+
+        fun sensText(): String =
+            "Sensibilidad del círculo rojo: ×" + (sensTenths() / 10) + "." + (sensTenths() % 10) +
+                " (×1 = la de siempre, ×5 = la máxima). Se aplica en el siguiente toque."
+
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 80, 40, 40) }
         statusView = TextView(this).apply {
             textSize = 14f
@@ -86,37 +93,31 @@ class MainActivity : Activity() {
             text = "Activar servicio de accesibilidad"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
-        l.addView(Button(this).apply {
-            text = "Permisos y batería de esta app"
-            setOnClickListener {
-                try {
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:" + this@MainActivity.packageName)))
-                } catch (_: Exception) {
-                    Toast.makeText(this@MainActivity, "Abre Ajustes, Apps, Botones extra", Toast.LENGTH_LONG).show()
-                }
-            }
+        l.addView(TextView(this).apply {
+            textSize = 14f
+            setPadding(0, 24, 0, 0)
+            text = "Motor: SHIZUKU (avanzado, experimental)"
         })
-        l.addView(Button(this).apply {
-            text = modeText()
-            setOnClickListener {
-                prefs.edit().putInt("mode", if (prefs.getInt("mode", 0) == 1) 0 else 1).apply()
-                text = modeText()
-            }
-        })
-        l.addView(Button(this).apply {
-            text = engineText()
-            setOnClickListener {
-                val next = (prefs.getInt("engine", 0) + 1) % 3
-                prefs.edit().putInt("engine", next).apply()
-                FireService.verdict = 0
-                if (next >= 1) {
-                    ShizukuLink.init()
-                    ShizukuLink.tryBind(this@MainActivity)
+        val sensLabel = TextView(this).apply {
+            textSize = 14f
+            setPadding(0, 24, 0, 0)
+            text = sensText()
+        }
+        l.addView(sensLabel)
+        l.addView(SeekBar(this).apply {
+            max = 40
+            progress = sensTenths() - 10
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        prefs.edit().putInt("sens", 10 + p).apply()
+                        sensLabel.text = sensText()
+                    }
                 }
-                text = engineText()
-                statusView.text = statusText()
-            }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
         })
         l.addView(Button(this).apply {
             text = "Dar permiso a Shizuku"
@@ -141,18 +142,6 @@ class MainActivity : Activity() {
             }
         })
         l.addView(Button(this).apply {
-            text = "Restablecer posiciones y tamaños"
-            setOnClickListener {
-                val s = FireService.instance
-                if (s == null) {
-                    Toast.makeText(this@MainActivity, "Primero activa el servicio de accesibilidad", Toast.LENGTH_LONG).show()
-                } else {
-                    s.resetLayout()
-                    Toast.makeText(this@MainActivity, "Listo", Toast.LENGTH_SHORT).show()
-                }
-            }
-        })
-        l.addView(Button(this).apply {
             text = "Ver y copiar registro de diagnóstico"
             setOnClickListener {
                 val body = FireService.logLines.joinToString("\n")
@@ -170,43 +159,6 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
         }
         l.addView(logView)
-        l.addView(TextView(this).apply {
-            textSize = 16f
-            setPadding(0, 40, 0, 0)
-            text = "Cómo se usa:\n\n" +
-                "1. Activa el servicio en Accesibilidad. Si el teléfono dice \"ajuste restringido\", toca el botón " +
-                "\"Permisos y batería de esta app\", luego los tres puntos de arriba a la derecha y elige " +
-                "\"Permitir ajustes restringidos\"; después vuelve a activar el servicio.\n" +
-                "2. Toca el círculo gris que dice EDIT para entrar al modo edición.\n" +
-                "3. Cada control tiene un recuadro punteado amarillo (es la zona que ocupa y donde recibe los toques) " +
-                "y una bolita amarilla pegada a su esquina de abajo a la izquierda: arrastra esa bolita para moverlo, " +
-                "así tu dedo no lo tapa. Debajo de cada uno hay un botón - para hacerlo más pequeño " +
-                "y un botón + para hacerlo más grande (mantenlos presionados para cambiar más rápido). " +
-
-                "4. Pon el círculo rojo (DISPARO) sobre el botón de disparo del juego. " +
-                "No pongas el verde encima del rojo.\n" +
-                "5. Toca OK al terminar. Las posiciones se guardan solas, una para vertical y otra para horizontal.\n\n" +
-                "El verde es un joystick redondo como el botón de disparo del juego: pones el dedo donde quieras, " +
-                "ese punto es el centro, y la bolita blanca sigue a tu dedo en cualquier dirección y se queda en " +
-                "el borde del aro si te pasas. La bolita es la que manda: el círculo rojo la obedece, se desplaza " +
-                "igual y el dedo virtual lo sigue. Al soltar, todo vuelve a su lugar. Mientras lo mantengas " +
-                "presionado, el rojo se presiona solo.\n\n" +
-                "Hay dos modos (el botón de modo los cambia): TOQUES SEGUIDOS (100 por segundo) o MANTENER PRESIONADO " +
-                "(un solo dedo virtual que se queda apretado en el rojo y se arrastra contigo). " +
-                "Si el sistema corta el toque, la app lo vuelve a poner sola.\n\n" +
-                "MODO AVANZADO (Shizuku, experimental): en vez del servicio de accesibilidad, el toque virtual lo manda " +
-                "Shizuku con permisos de ADB, y eso evita que tu dedo y el toque virtual se cancelen entre sí. " +
-                "Para usarlo: 1) arranca Shizuku con depuración inalámbrica (Android 11 o más; hay que repetirlo " +
-                "después de cada reinicio); 2) toca \"Dar permiso a Shizuku\"; 3) cambia el motor a SHIZUKU. " +
-                "Si tu teléfono corta tu dedo de todos modos, la app prueba otras identidades del dedo virtual " +
-                "y lo anota en el registro.\n\n" +
-                "TOQUE NATIVO (experimental, también con Shizuku): para teléfonos como algunos Sharp, donde el sistema " +
-                "corta tu dedo con cualquier toque que venga de otro dispositivo. Aquí el dedo virtual se escribe directo " +
-                "en la pantalla táctil, como si fuera otro dedo tuyo. Depende de que el teléfono lo permita: " +
-                "el registro dice \"evdev: puedo escribir...\" si se pudo. Se recomienda el modo MANTENER PRESIONADO.\n\n" +
-                "Para que el celular no cierre el servicio: en \"Permisos y batería de esta app\" pon la batería en " +
-                "\"Sin restricciones\"."
-        })
         setContentView(ScrollView(this).apply { addView(l) })
     }
 
