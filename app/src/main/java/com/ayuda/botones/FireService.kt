@@ -73,6 +73,7 @@ class FireService : AccessibilityService() {
 
     // Sensibilidad (x1 a x5) y apertura del cono (grados a cada lado de la vertical); se leen de los ajustes
     private var sensK = 1f
+    private var firing = false
     private var coneDeg = 15f
 
     // Dedo virtual
@@ -565,6 +566,9 @@ class FireService : AccessibilityService() {
         // El círculo rojo obedece a la bolita blanca: se desplaza lo mismo que ella
         val rx = ox
         val ry = oy
+        // El rojo dispara solo mientras la bolita blanca esté fuera del centro; al volver al centro suelta
+        if (!firing && dist >= dead) fireStart()
+        else if (firing && dist < dead * 0.6f) up()
         showPress(ox, oy, true, rx, ry)
         move(sx + rx * reach, sy + ry * reach)
     }
@@ -850,6 +854,17 @@ class FireService : AccessibilityService() {
         ty = sy
         lx = sx
         ly = sy
+        held = false
+        firing = false
+        ending = false
+        busy = false
+        stroke = null
+        handler.removeCallbacks(burstRunnable)
+    }
+
+    // El disparo (dedo virtual en el rojo) empieza solo cuando la bolita blanca sale del centro
+    private fun fireStart() {
+        firing = true
         held = true
         ending = false
         busy = false
@@ -898,6 +913,7 @@ class FireService : AccessibilityService() {
     private fun move(x: Float, y: Float) {
         tx = x.coerceIn(0f, scrW - 1f)
         ty = y.coerceIn(0f, scrH - 1f)
+        if (!firing) return
         if (shz) {
             if (!held) return
             if (holdMode) {
@@ -921,7 +937,17 @@ class FireService : AccessibilityService() {
         if (holdMode && held && !busy) holdNext()
     }
 
+    private fun stopFire() {
+        firing = false
+        up()
+    }
+
     private fun up() {
+        if (!firing) {
+            held = false
+            return
+        }
+        firing = false
         held = false
         handler.removeCallbacks(burstRunnable)
         if (shz) {
