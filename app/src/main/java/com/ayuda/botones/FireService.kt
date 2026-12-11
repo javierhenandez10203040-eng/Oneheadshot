@@ -549,9 +549,6 @@ class FireService : AccessibilityService() {
         // Bolita blanca: fija y lenta (el dedo recorre 4 veces más que con la sensibilidad de antes)
         val dead = deadDp * d
         val full = fullDp * d * 4f
-        // Círculo rojo: conserva la respuesta rápida de antes (×5)
-        val rdead = deadDp * d / 5f
-        val rfull = fullDp * d / 5f
         val dx = e.rawX - gcx
         val dy = e.rawY - gcy
         val dist = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
@@ -565,14 +562,9 @@ class FireService : AccessibilityService() {
             ox = dx / full * f
             oy = dy / full * f
         }
-        var rx = 0f
-        var ry = 0f
-        if (dist >= rdead) {
-            val m = dist / rfull
-            val f = if (m > 1f) 1f / m else 1f
-            rx = dx / rfull * f
-            ry = dy / rfull * f
-        }
+        // El círculo rojo obedece a la bolita blanca: se desplaza lo mismo que ella
+        val rx = ox
+        val ry = oy
         showPress(ox, oy, true, rx, ry)
         move(sx + rx * reach, sy + ry * reach)
     }
